@@ -71,6 +71,14 @@ $rows = @(Get-Disk | Sort-Object Number | ForEach-Object {
             Sort-Object Offset | ForEach-Object {
             $part = $_
             $volume = $part | Get-Volume -ErrorAction SilentlyContinue | Select-Object -First 1
+            $volumeSize = $null
+            $available = $null
+            $cluster = $null
+            if ($null -ne $volume) {
+                $volumeSize = [long]$volume.Size
+                $available = [long]$volume.SizeRemaining
+                $cluster = [long]$volume.AllocationUnitSize
+            }
             [pscustomobject]@{
                 Number = [int]$part.PartitionNumber
                 Offset = [long]$part.Offset
@@ -82,9 +90,9 @@ $rows = @(Get-Disk | Sort-Object Number | ForEach-Object {
                 Guid = [string]$part.Guid
                 TypeGuid = [string]$part.GptType
                 VolumePath = [string]$volume.Path
-                VolumeSize = if ($null -ne $volume) { [long]$volume.Size }
-                Available = if ($null -ne $volume) { [long]$volume.SizeRemaining }
-                Cluster = if ($null -ne $volume) { [long]$volume.AllocationUnitSize }
+                VolumeSize = $volumeSize
+                Available = $available
+                Cluster = $cluster
                 Protected = [bool]($part.IsSystem -or $part.IsBoot -or $part.IsHidden -or $part.IsReadOnly)
             }
         })
@@ -291,12 +299,12 @@ if (($part | Get-Volume).FileSystem -notin 'NTFS','ReFS') {
 
     private static string Invoke(string script)
     {
-        string preamble = "$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)\ntry {\n";
+        string preamble = "$ErrorActionPreference = 'Stop'\n$ProgressPreference = 'SilentlyContinue'\n[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)\ntry {\n";
         string errorHandler = "\n} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }";
         string command = Convert.ToBase64String(Encoding.Unicode.GetBytes(preamble + script + errorHandler));
         string executable = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         if (!File.Exists(executable)) throw new IOException("当前环境缺少 Windows PowerShell。");
-        var start = new ProcessStartInfo(executable, "-NoProfile -NonInteractive -EncodedCommand " + command)
+        var start = new ProcessStartInfo(executable, "-NoProfile -NonInteractive -OutputFormat Text -EncodedCommand " + command)
         {
             UseShellExecute = false,
             CreateNoWindow = true,

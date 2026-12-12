@@ -48,7 +48,7 @@ public sealed class DiskImage
 
     public void Validate(bool requireDigest)
     {
-        if (Version != 1 || (!WholeDisk && Mode != "sectors"))
+        if (Version != 1 || (!WholeDisk && Mode != "sectors" && Mode != "gpt"))
             throw new InvalidDataException("镜像版本或类型不受支持。");
         if (SectorBytes < 512 || SectorBytes > 65536 ||
             (SectorBytes & (SectorBytes - 1)) != 0 || DiskBytes <= 0 || DiskBytes % SectorBytes != 0)

@@ -7,24 +7,40 @@ using System.Windows.Forms;
 
 internal sealed class ImageSectors : Form
 {
-    private readonly DiskImage plan;
+    private readonly int sector;
     private readonly ReadBlock read;
-    private readonly long[] packedOffsets;
+    private readonly Func<long, long?> findOffset;
     private readonly NumericUpDown address = new NumericUpDown();
     private readonly TextBox content = new TextBox();
     private readonly Label status = new Label();
 
-    public ImageSectors(string path, DiskImage image, FileStream stream)
+    public ImageSectors(string path, DiskImage image, FileStream stream, long? initialLba = null)
+        : this("镜像扇区查看 · " + Path.GetFileName(path), image.DiskBytes, image.SectorBytes,
+            Imaging.Reader(stream), PackedLocation(image, stream), initialLba ?? image.Ranges[0].First)
     {
-        plan = image;
-        if (stream.Length != plan.PayloadBytes)
-            throw new IOException("镜像文件大小和清单不一致。");
-        read = Imaging.Reader(stream);
-        packedOffsets = new long[plan.Ranges.Length];
-        for (int i = 1; i < packedOffsets.Length; i++)
-            packedOffsets[i] = packedOffsets[i - 1] + plan.Ranges[i - 1].Count * plan.SectorBytes;
+    }
 
-        Text = "镜像扇区查看 · " + Path.GetFileName(path);
+    private static Func<long, long?> PackedLocation(DiskImage image, FileStream stream)
+    {
+        if (stream.Length != image.PayloadBytes)
+            throw new IOException("镜像文件大小和清单不一致。");
+        var packedOffsets = new long[image.Ranges.Length];
+        for (int i = 1; i < packedOffsets.Length; i++)
+            packedOffsets[i] = packedOffsets[i - 1] + image.Ranges[i - 1].Count * image.SectorBytes;
+        return lba => FindPackedOffset(image, packedOffsets, lba);
+    }
+
+    internal ImageSectors(string name, long length, int sector, ReadBlock read, long initialLba)
+        : this("磁盘扇区查看 · " + name, length, sector, read, lba => lba * sector, initialLba)
+    {
+    }
+
+    private ImageSectors(string title, long length, int sector, ReadBlock read, Func<long, long?> findOffset, long initialLba)
+    {
+        this.sector = sector;
+        this.read = read;
+        this.findOffset = findOffset;
+        Text = title;
         StartPosition = FormStartPosition.CenterParent;
         MinimumSize = new Size(710, 350);
         Size = new Size(840, 620);
@@ -38,8 +54,8 @@ internal sealed class ImageSectors : Form
 
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         toolbar.Controls.Add(new Label { Text = "原盘 LBA", AutoSize = true, Margin = new Padding(0, 7, 8, 0) });
-        address.Maximum = plan.DiskBytes / plan.SectorBytes - 1;
-        address.Value = plan.Ranges[0].First;
+        address.Maximum = length / sector - 1;
+        address.Value = initialLba;
         address.Width = 155;
         toolbar.Controls.Add(address);
         AddButton(toolbar, "上一扇区", delegate { if (address.Value > 0) address.Value--; ShowSector(); });
@@ -69,8 +85,8 @@ internal sealed class ImageSectors : Form
     private void ShowSector()
     {
         long lba = (long)address.Value;
-        long diskOffset = lba * plan.SectorBytes;
-        long? packed = FindPackedOffset(plan, packedOffsets, lba);
+        long diskOffset = lba * sector;
+        long? packed = findOffset(lba);
         content.Clear();
         if (!packed.HasValue)
         {
@@ -79,13 +95,13 @@ internal sealed class ImageSectors : Form
         }
         try
         {
-            var bytes = new byte[plan.SectorBytes];
+            var bytes = new byte[sector];
             read(packed.Value, bytes, bytes.Length);
             content.Text = FormatSector(bytes, diskOffset);
             content.Select(0, 0);
             content.ScrollToCaret();
             status.Text = String.Format("原盘偏移 {0:N0} 字节  ·  逻辑扇区 {1} B  ·  只读预览",
-                diskOffset, plan.SectorBytes);
+                diskOffset, sector);
         }
         catch (IOException error) { status.Text = error.Message; }
     }

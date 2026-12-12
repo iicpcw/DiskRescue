@@ -34,6 +34,8 @@ DiskRescue 0.1  Windows x64
   DiskRescue probe <磁盘编号>
   DiskRescue backup <源盘编号> <镜像.img>
   DiskRescue backup-sectors <源盘编号> <镜像.img> <LBA列表>
+  DiskRescue backup-gpt <源盘编号> <镜像.img>
+  DiskRescue restore-gpt <镜像.img> <目标盘编号>
   DiskRescue verify <镜像.img>
   DiskRescue inspect <镜像.img>
   DiskRescue restore <镜像.img> <目标盘编号>
@@ -124,6 +126,10 @@ DiskRescue 0.1
             case "backup": RequireArgs(args, 3); Backup(DiskNumber(args[1]), ImagePath(args[2]), null, validateSource, selection); break;
             case "backup-sectors":
                 RequireArgs(args, 4); Backup(DiskNumber(args[1]), ImagePath(args[2]), args[3], validateSource, selection); break;
+            case "backup-gpt":
+                RequireArgs(args, 3); BackupGpt(DiskNumber(args[1]), ImagePath(args[2]), validateSource); break;
+            case "restore-gpt":
+                RequireArgs(args, 3); RestoreGpt(ImagePath(args[1]), DiskNumber(args[2]), confirmWrite ?? Confirm); break;
             case "inspect":
                 RequireArgs(args, 2); ShowManifest(Imaging.ReadManifest(ImagePath(args[1]))); break;
             case "verify": RequireArgs(args, 2); Verify(ImagePath(args[1])); break;
@@ -223,7 +229,8 @@ DiskRescue 0.1
     private static void ShowManifest(DiskImage plan)
     {
         Console.WriteLine("类型：{0} | 源盘容量：{1:N0} 字节 | 逻辑扇区：{2} 字节",
-            plan.Mode == "disk" ? "完整扇区" : plan.Mode == "used" ? "已用块整盘" : "指定扇区",
+            plan.Mode == "disk" ? "完整扇区" : plan.Mode == "used" ? "已用块整盘" :
+                plan.Mode == "gpt" ? "GPT 分区表" : "指定扇区",
             plan.DiskBytes, plan.SectorBytes);
         Console.WriteLine("镜像有效载荷：{0:N0} 字节，LBA 范围 {1:N0} 段", plan.PayloadBytes, plan.Ranges.Length);
         if (plan.Ranges.Length <= 40)
@@ -243,13 +250,17 @@ DiskRescue 0.1
     {
         DiskImage plan = Imaging.ReadManifest(path);
         using (var image = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-            Imaging.Verify(plan, image, "读取并校验镜像");
+        {
+            if (plan.Mode == "gpt") GptTables.Verify(plan, image);
+            else Imaging.Verify(plan, image, "读取并校验镜像");
+        }
         Console.WriteLine("镜像和扇区布局校验通过。");
     }
 
     private static void Restore(string path, int target, bool whole, bool matched, Action<PhysicalDisk, bool> confirmWrite)
     {
         DiskImage plan = Imaging.ReadManifest(path);
+        if (plan.Mode == "gpt") throw new IOException("GPT 分区表镜像请使用 restore-gpt。");
         if (matched != !String.IsNullOrEmpty(plan.TargetProfile))
             throw new IOException("匹配镜像须用 restore-matched，普通镜像须用对应的普通还原命令。");
         if (plan.WholeDisk != whole)
@@ -278,6 +289,41 @@ DiskRescue 0.1
         }
         Console.WriteLine(whole ? "整盘还原和回读校验完成。请断开旧盘，在目标机器实际启动验收。" :
             "指定扇区还原和回读校验完成。");
+    }
+
+    private static void BackupGpt(int source, string path, Action<PhysicalDisk> validateSource)
+    {
+        if (File.Exists(path)) throw new IOException("镜像已存在，请选择新的文件名。");
+        using (var disk = new PhysicalDisk(source, false, false))
+        {
+            if (validateSource != null) validateSource(disk);
+            var plan = GptTables.Plan(disk.Length, disk.Sector, disk.Read);
+            plan.Source = disk.Label;
+            plan.CreatedUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+            Imaging.WriteBackup(plan, disk.Read, path, false);
+            using (var image = File.OpenRead(path)) GptTables.Verify(plan, image);
+        }
+        Console.WriteLine("GPT 主表、备份表和保护性 MBR 已备份。请保留 IMG 和同名 .img.xml。");
+    }
+
+    private static void RestoreGpt(string path, int target, Action<PhysicalDisk, bool> confirmWrite)
+    {
+        var plan = Imaging.ReadManifest(path);
+        using (var image = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            GptTables.Verify(plan, image);
+            using (var disk = new PhysicalDisk(target, false, true))
+            {
+                if (disk.Length != plan.DiskBytes || disk.Sector != plan.SectorBytes)
+                    throw new IOException("GPT 恢复要求目标盘字节容量和逻辑扇区大小完全一致。");
+                Console.WriteLine("分区表来源 " + plan.Source);
+                Console.WriteLine("将覆写目标盘 GPT 元数据并保留镜像中的 GUID。分区位置必须与目标数据一致。");
+                confirmWrite(disk, false);
+                disk.RequireOffline(true);
+                GptTables.Restore(plan, Imaging.Reader(image), disk.Read, disk.Write, disk.Flush);
+            }
+        }
+        Console.WriteLine("GPT 分区表恢复和回读校验完成。");
     }
 
     private static void CloneSectors(int source, int target, string ranges, Action<PhysicalDisk, bool> confirmWrite,

@@ -6,9 +6,10 @@ if (!(Test-Path -LiteralPath $compiler)) { throw 'The .NET Framework C# compiler
 
 $output = (New-Item -Path $OutputDirectory -ItemType Directory -Force).FullName
 $source = Join-Path $PSScriptRoot 'src'
-$core = @('Program.cs', 'Disk.cs', 'Imaging.cs', 'Matching.cs', 'SelfTest.cs') |
+$core = @('Program.cs', 'Disk.cs', 'Imaging.cs', 'Matching.cs', 'GptTables.cs', 'SelfTest.cs') |
     ForEach-Object { Join-Path $source $_ }
-$desktop = @('Desktop.cs', 'DesktopStorage.cs', 'DesktopControls.cs', 'RecoveryScan.cs', 'PartitionSelection.cs', 'ImageSectors.cs') |
+$desktop = @('Desktop.cs', 'DesktopStorage.cs', 'DesktopControls.cs', 'RecoveryScan.cs', 'PartitionSelection.cs',
+    'ImageSectors.cs', 'VolumeCheck.cs', 'VolumeTools.cs', 'PartitionSearch.cs', 'SurfaceCheck.cs') |
     ForEach-Object { Join-Path $source $_ }
 $manifest = Join-Path $source 'Desktop.manifest'
 $references = '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll'

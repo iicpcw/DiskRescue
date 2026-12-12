@@ -194,6 +194,35 @@ Resize-Partition -InputObject $part -Size $size -Confirm:$false
 ");
     }
 
+    public static void UpdateVolume(DesktopDisk disk, DesktopPartition part, bool letter, string value)
+    {
+        Invoke(VolumeChangeScript(disk, part, letter, value));
+    }
+
+    internal static string VolumeChangeScript(DesktopDisk disk, DesktopPartition part, bool letter, string value)
+    {
+        if (disk.Protected || disk.ReadOnly || disk.Offline || !disk.LayoutKnown || part.Protected ||
+            String.IsNullOrWhiteSpace(part.VolumePath) || (part.FileSystem != "NTFS" && part.FileSystem != "ReFS"))
+            throw new IOException("请选择联机、可写的 NTFS 或 ReFS 数据卷。");
+        if (letter && !IsDriveLetter(value)) throw new ArgumentException("盘符无效。");
+        if (!letter && (String.IsNullOrWhiteSpace(value) || value.Length > 32 ||
+            value.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
+            throw new ArgumentException("卷标应为 1 到 32 个字符，且不含文件名禁用字符。");
+        string script = CheckDisk(disk, true) + CheckPartition(part) + @"
+$volume = $part | Get-Volume
+if ($volume.Path -ine " + Literal(part.VolumePath) + @" -or
+    ([string]$part.DriveLetter).Trim([char]0) -ine " + Literal(part.Letter ?? "") + @" -or
+    ([string]$volume.FileSystemLabel) -cne " + Literal(part.Label ?? "") + @") {
+    throw '卷身份、盘符或卷标发生变化，请刷新。'
+}
+$value = " + Literal(value) + "\n";
+        if (!letter) return script + "Set-Volume -InputObject $volume -NewFileSystemLabel $value";
+        return script + @"
+if ((Get-PSDrive -PSProvider FileSystem).Name -contains $value -or
+    (Get-Volume).DriveLetter -contains [char]$value) { throw '盘符已被使用。' }
+Set-Partition -InputObject $part -NewDriveLetter $value -Confirm:$false";
+    }
+
     public static void SetTable(DesktopDisk disk, string style)
     {
         if (style != "MBR" && style != "GPT") throw new ArgumentException("请选择 GPT 或 MBR。");

@@ -104,18 +104,19 @@ internal sealed class RescueWindow : Form
         {
             Dock = DockStyle.Fill, Padding = new Padding(20, 14, 20, 8), RowCount = 9, ColumnCount = 1
         };
-        workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
-        workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
         workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
-        workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 61));
-        workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 82));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 71));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 105));
         workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
         workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
         workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
-        workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 39));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 29));
         title.Font = new Font(Font.FontFamily, 19, FontStyle.Bold);
         title.Dock = details.Dock = DockStyle.Fill;
         title.TextAlign = ContentAlignment.MiddleLeft;
+        title.AutoEllipsis = true;
         details.ForeColor = Muted;
         details.AutoEllipsis = true;
         workspace.Controls.Add(title, 0, 0);
@@ -132,8 +133,22 @@ internal sealed class RescueWindow : Form
         partitions.BorderStyle = BorderStyle.FixedSingle;
         foreach (var column in new Dictionary<string, int>
         {
-            { "分区", 95 }, { "卷标", 120 }, { "文件系统 / 类型", 139 }, { "容量", 108 }, { "起始 LBA", 113 }, { "结束 LBA", 113 }
+            { "分区", 85 }, { "卷标", 105 }, { "文件系统 / 类型", 117 }, { "容量", 95 },
+            { "已用", 90 }, { "可用", 90 }, { "起始 LBA", 122 }, { "结束 LBA", 122 }
         }) partitions.Columns.Add(column.Key, column.Value);
+        for (int i = 3; i < partitions.Columns.Count; i++)
+            partitions.Columns[i].TextAlign = HorizontalAlignment.Right;
+        partitions.ClientSizeChanged += delegate
+        {
+            int width = partitions.ClientSize.Width - 4;
+            if (width < 400) return;
+            bool compact = width < 790;
+            int[] sizes = compact ? new[] { 82, 85, 98, 89, 0, 0, 110, 110 } :
+                new[] { 86, 93, 112, 90, 84, 84, 116, 116 };
+            sizes[1] += Math.Max(0, width - sizes.Sum());
+            for (int i = 0; i < sizes.Length; i++)
+                if (partitions.Columns[i].Width != sizes[i]) partitions.Columns[i].Width = sizes[i];
+        };
         partitions.SelectedIndexChanged += delegate
         {
             map.Selected = partitions.SelectedItems.Count == 0 ? null : partitions.SelectedItems[0].Tag as MapRegion;
@@ -144,31 +159,12 @@ internal sealed class RescueWindow : Form
         workspace.Controls.Add(partitions, 0, 3);
         properties.Dock = DockStyle.Fill;
         properties.Multiline = properties.ReadOnly = true;
+        properties.BackColor = Color.White;
+        properties.ForeColor = Ink;
+        properties.BorderStyle = BorderStyle.FixedSingle;
         properties.ScrollBars = ScrollBars.Vertical;
         properties.AccessibleName = "磁盘或分区详细参数";
         workspace.Controls.Add(properties, 0, 4);
-        var partitionMenu = new ContextMenuStrip();
-        var backupPart = partitionMenu.Items.Add("备份所选分区");
-        backupPart.Click += delegate
-        {
-            if (preview || busy) return;
-            try { BackupRanges(ActiveDisk(), ActiveRegion().Partition); }
-            catch (Exception error) { ShowError(error); }
-        };
-        partitionMenu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs args)
-        {
-            args.Cancel = preview || busy || partitions.SelectedItems.Count != 1 ||
-                ((MapRegion)partitions.SelectedItems[0].Tag).Partition == null;
-        };
-        partitions.MouseDown += delegate(object sender, MouseEventArgs args)
-        {
-            if (args.Button == MouseButtons.Right)
-            {
-                var item = partitions.GetItemAt(args.X, args.Y);
-                if (item != null) item.Selected = true;
-            }
-        };
-        partitions.ContextMenuStrip = partitionMenu;
 
         backupButton = Button("备份磁盘", Backup, true);
         restoreButton = Button("还原镜像", Restore, true);
@@ -178,7 +174,9 @@ internal sealed class RescueWindow : Form
         tableButton = Button("分区表", Table);
         onlineButton = Button("联机 / 脱机", ChangeOnline);
         recoveryButton = Button("文件恢复", Recover);
-        workspace.Controls.Add(ButtonRow(backupButton, restoreButton, cloneButton, Button("校验 / 查看镜像", ImageTools)), 0, 5);
+        SetupPartitionMenu();
+        workspace.Controls.Add(ButtonRow(backupButton, restoreButton, cloneButton, Button("校验 / 查看镜像", ImageTools),
+            Button("磁盘工具", DiskTools)), 0, 5);
         workspace.Controls.Add(ButtonRow(createButton, resizeButton, tableButton, onlineButton, recoveryButton), 0, 6);
         workspace.Controls.Add(new Label
         {
@@ -240,11 +238,92 @@ internal sealed class RescueWindow : Form
         };
     }
 
+    private void SetupPartitionMenu()
+    {
+        var menu = new ContextMenuStrip();
+        var open = AddCommand(menu, "打开卷", OpenVolume);
+        var copy = AddCommand(menu, "复制分区信息", delegate
+        {
+            var row = partitions.SelectedItems[0];
+            var columns = partitions.Columns.Cast<ColumnHeader>().Select(c => c.Text + " " + row.SubItems[c.Index].Text);
+            Clipboard.SetText(Describe(ActiveDisk()) + Environment.NewLine +
+                String.Join("  ·  ", columns) + Environment.NewLine + properties.Text);
+        });
+        AddCommand(menu, "导出磁盘报告…", () => DiskReport.Export(this, ActiveDisk()));
+        menu.Items.Add(new ToolStripSeparator());
+        var backup = AddCommand(menu, "备份所选分区…", () => BackupRanges(ActiveDisk(), ActiveRegion().Partition));
+        var recover = AddCommand(menu, "恢复文件…", Recover);
+        var check = AddCommand(menu, "检查文件系统…", () => VolumeCheck.ShowFor(this, ActiveDisk(), ActiveRegion().Partition));
+        menu.Items.Add(new ToolStripSeparator());
+        var create = AddCommand(menu, "创建分区…", Create);
+        var resize = AddCommand(menu, "调整大小…", ResizePartition);
+        var edit = AddCommand(menu, "卷标和盘符…", delegate
+        {
+            if (VolumeTools.ShowFor(this, ActiveDisk(), ActiveRegion().Partition)) RefreshDisks();
+        });
+        menu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs args)
+        {
+            args.Cancel = preview || busy || partitions.SelectedItems.Count != 1;
+            if (args.Cancel) return;
+            DesktopDisk disk = ActiveDisk();
+            DesktopPartition part = ActiveRegion().Partition;
+            bool mounted = !disk.Offline && part != null && HasDriveLetter(part);
+            open.Enabled = check.Enabled = mounted;
+            copy.Text = part == null ? "复制区域信息" : "复制分区信息";
+            backup.Visible = recover.Visible = resize.Visible = edit.Visible = check.Visible = open.Visible = part != null;
+            backup.Text = disk.Offline && !disk.Protected ? "备份所选分区…" : "预览备份范围…";
+            create.Visible = part == null;
+            create.Enabled = createButton.Enabled;
+            resize.Enabled = edit.Enabled = resizeButton.Enabled;
+        };
+        partitions.MouseDown += delegate(object sender, MouseEventArgs args)
+        {
+            if (args.Button != MouseButtons.Right) return;
+            var item = partitions.GetItemAt(args.X, args.Y);
+            if (item == null) partitions.SelectedItems.Clear();
+            else item.Selected = true;
+        };
+        partitions.MouseDoubleClick += delegate(object sender, MouseEventArgs args)
+        {
+            if (args.Button != MouseButtons.Left || busy || preview || partitions.SelectedItems.Count != 1) return;
+            try { OpenVolume(); }
+            catch (Exception error) { ShowError(error); }
+        };
+        map.ContextMenuStrip = partitions.ContextMenuStrip = menu;
+    }
+
+    private ToolStripItem AddCommand(ContextMenuStrip menu, string name, Action action)
+    {
+        var item = menu.Items.Add(name);
+        item.Click += delegate
+        {
+            if (preview || busy || partitions.SelectedItems.Count != 1) return;
+            try { action(); }
+            catch (Exception error) { ShowError(error); }
+        };
+        return item;
+    }
+
+    private static bool HasDriveLetter(DesktopPartition part)
+    {
+        return part != null && !String.IsNullOrEmpty(part.Letter) && part.Letter.Length == 1 &&
+            Char.ToUpperInvariant(part.Letter[0]) >= 'A' && Char.ToUpperInvariant(part.Letter[0]) <= 'Z';
+    }
+
+    private void OpenVolume()
+    {
+        var part = ActiveRegion().Partition;
+        if (!HasDriveLetter(part) || ActiveDisk().Offline) return;
+        string root = part.Letter + @":\";
+        if (!Directory.Exists(root)) throw new IOException("此卷不可访问，请刷新磁盘列表。");
+        Process.Start(new ProcessStartInfo(root) { UseShellExecute = true });
+    }
+
     private Button Button(string label, Action action, bool primary = false)
     {
         var button = new Button
         {
-            Text = label, AutoSize = true, MinimumSize = new Size(119, 33),
+            Text = label, AutoSize = true, MinimumSize = new Size(108, 33),
             FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand,
             BackColor = primary ? Accent : Color.White, ForeColor = primary ? Color.White : Ink
         };
@@ -261,7 +340,7 @@ internal sealed class RescueWindow : Form
 
     private static FlowLayoutPanel ButtonRow(params Button[] items)
     {
-        var row = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = true };
+        var row = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
         row.Controls.AddRange(items);
         return row;
     }
@@ -331,11 +410,16 @@ internal sealed class RescueWindow : Form
         {
             DesktopPartition partition = region.Partition;
             var row = new ListViewItem(partition == null ? "未分配" :
-                String.IsNullOrEmpty(partition.Letter) ? "分区 " + partition.Number : partition.Letter + ":");
+                "分区 " + partition.Number + (HasDriveLetter(partition) ? "  " + partition.Letter + ":" : ""));
             row.SubItems.Add(partition == null ? "" : partition.Label);
             row.SubItems.Add(partition == null ? "" : String.IsNullOrEmpty(partition.FileSystem) ?
                 partition.Type : partition.FileSystem);
             row.SubItems.Add(Capacity(region.Size));
+            bool known = partition != null && partition.VolumeSize.HasValue && partition.Available.HasValue &&
+                partition.VolumeSize.Value > 0 && partition.Available.Value >= 0 && partition.Available.Value <= partition.VolumeSize.Value;
+            row.SubItems.Add(known ? Capacity(partition.VolumeSize.Value - partition.Available.Value) : "—");
+            row.SubItems.Add(known ? Capacity(partition.Available.Value) : "—");
+            if (partitions.Items.Count % 2 != 0) row.BackColor = Surface;
             SectorRange range;
             bool valid = PartitionSelection.TryRange(disk, region, out range);
             row.SubItems.Add(valid ? range.First.ToString("N0") : "未知");
@@ -389,7 +473,9 @@ internal sealed class RescueWindow : Form
             part == null && area.Size >= 3 * DesktopStorage.MiB;
         resizeButton.Enabled = canChange && online && part != null && !part.Protected &&
             (part.FileSystem == "NTFS" || part.FileSystem == "ReFS");
-        tableButton.Enabled = canChange && online && disk.Partitions.Length == 0;
+        tableButton.Enabled = disk != null && !disk.Protected && (disk.Offline
+            ? !disk.ReadOnly || disk.Style == "GPT"
+            : canChange && disk.LayoutKnown && disk.Partitions.Length == 0);
         onlineButton.Enabled = canChange;
         recoveryButton.Enabled = disk != null;
     }
@@ -415,12 +501,12 @@ internal sealed class RescueWindow : Form
                 MessageBox.Show(this, "请在 Linux 救援环境运行 DiskRescue-Used.py backup。生成的 IMG 可在本界面校验及还原。", Text);
                 return;
             }
-            RequireOffline(disk);
             if (method.SelectedIndex == 1)
             {
                 BackupRanges(disk, null);
                 return;
             }
+            RequireOffline(disk);
             string path = ChooseImage(true);
             if (path == null) return;
             RequireDifferentImageDisk(path, disk);
@@ -430,10 +516,20 @@ internal sealed class RescueWindow : Form
 
     private void BackupRanges(DesktopDisk disk, DesktopPartition selected)
     {
-        RequireOffline(disk);
-        using (var plan = new PartitionSelection(disk, selected, "选择备份范围"))
+        bool previewOnly = !disk.Offline || disk.Protected;
+        using (var plan = new PartitionSelection(disk, selected,
+            previewOnly ? "预览备份范围 · 确认可复制 LBA，实际备份需脱机" : "选择备份范围"))
         {
             if (plan.ShowDialog(this) != DialogResult.OK) return;
+            if (previewOnly)
+            {
+                Append("备份范围预览 · " + disk.Key + Environment.NewLine + plan.Coverage + Environment.NewLine + plan.Ranges);
+                if (MessageBox.Show(this, "范围已记录。实际备份需要磁盘脱机，系统盘需在救援环境操作。\n要将选定的 LBA 复制到剪贴板吗？",
+                    "备份范围预览", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                    Clipboard.SetText(plan.Ranges);
+                return;
+            }
+            RequireOffline(disk);
             string path = ChooseImage(true);
             if (path == null) return;
             RequireDifferentImageDisk(path, disk);
@@ -454,6 +550,9 @@ internal sealed class RescueWindow : Form
 
     internal static RestoreChoice[] RestoreChoices(DiskImage plan)
     {
+        if (plan.Mode == "gpt")
+            return new[] { new RestoreChoice("恢复 GPT 分区表", "restore-gpt",
+                "将覆盖目标 GPT 元数据。请选择原磁盘或分区位置完全一致的脱机磁盘。") };
         if (!plan.WholeDisk)
             return new[] { new RestoreChoice("写入镜像内的指定扇区", "restore-sectors") };
         if (!String.IsNullOrEmpty(plan.TargetProfile))
@@ -480,7 +579,7 @@ internal sealed class RescueWindow : Form
         using (var form = new ChoiceDialog("还原镜像", description, "下一步"))
         {
             ComboBox method = form.Choice("还原方式", choices.Select(choice => choice.Text).ToArray());
-            if (choices.Length > 1)
+            if (!String.IsNullOrEmpty(choices[0].Note))
             {
                 Label note = form.Note(choices[0].Note);
                 method.SelectedIndexChanged += delegate
@@ -493,6 +592,34 @@ internal sealed class RescueWindow : Form
             string command = selected.Verb;
             if (command != "restore-match") RequireOffline(disk);
             Backend(new[] { command, path, DiskNumber(disk) }, disk);
+        }
+    }
+
+    private void DiskTools()
+    {
+        DesktopDisk source = ActiveDisk();
+        string[] actions = source.Offline && !source.Protected
+            ? new[] { "搜索分区候选", "磁盘读取测试", "只读查看扇区", "导出磁盘报告" }
+            : new[] { "导出磁盘报告" };
+        int selection;
+        using (var form = new ChoiceDialog("磁盘工具", Describe(source)))
+        {
+            var choice = form.Choice("操作", actions);
+            if (actions.Length == 1) form.Note("物理盘搜索、扇区查看和读取测试需要先将磁盘脱机。");
+            if (form.ShowDialog(this) != DialogResult.OK) return;
+            selection = choice.SelectedIndex;
+        }
+        if (selection == actions.Length - 1) { DiskReport.Export(this, source); return; }
+        RequireOffline(source);
+        using (var disk = new PhysicalDisk(source.Number, false, false))
+        {
+            DesktopStorage.CheckBackupSource(source, disk);
+            if (selection == 0) PartitionSearch.ShowFor(this, source, disk);
+            else if (selection == 1)
+                using (var check = new SurfaceCheck(source, disk)) check.ShowDialog(this);
+            else
+                using (var viewer = new ImageSectors(source.Key, disk.Length, disk.Sector, disk.Read, 0))
+                    viewer.ShowDialog(this);
         }
     }
 
@@ -521,11 +648,12 @@ internal sealed class RescueWindow : Form
     {
         using (var form = new ChoiceDialog("镜像检查", "选择 IMG 和同名 IMG.XML 所在的目录。"))
         {
-            ComboBox mode = form.Choice("操作", "检查 SHA-256", "查看镜像布局和来源", "只读查看镜像扇区");
+            ComboBox mode = form.Choice("操作", "检查 SHA-256", "查看镜像布局和来源", "只读查看镜像扇区", "搜索镜像中的分区");
             if (form.ShowDialog(this) != DialogResult.OK) return;
             string path = ChooseImage(false);
             if (path == null) return;
-            if (mode.SelectedIndex == 2)
+            if (mode.SelectedIndex == 3) PartitionSearch.ShowFor(this, path);
+            else if (mode.SelectedIndex == 2)
             {
                 DiskImage image = Imaging.ReadManifest(path);
                 using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -586,6 +714,27 @@ internal sealed class RescueWindow : Form
     private void Table()
     {
         DesktopDisk disk = ActiveDisk();
+        if (disk.Offline)
+        {
+            RequireOffline(disk);
+            string[] actions = disk.ReadOnly ? new[] { "备份 GPT 分区表" } :
+                new[] { "备份 GPT 分区表", "恢复 GPT 分区表" };
+            int selection;
+            using (var form = new ChoiceDialog("GPT 分区表工具", Describe(disk)))
+            {
+                var choice = form.Choice("操作", actions);
+                form.Note("备份范围包括 GPT 主表、备份表及保护性 MBR。分区数据需另行备份。");
+                if (form.ShowDialog(this) != DialogResult.OK) return;
+                selection = choice.SelectedIndex;
+            }
+            string path = ChooseImage(selection == 0);
+            if (path == null) return;
+            RequireDifferentImageDisk(path, disk);
+            if (selection == 0) Backend(new[] { "backup-gpt", DiskNumber(disk), path }, null, disk);
+            else Backend(new[] { "restore-gpt", path, DiskNumber(disk) }, disk);
+            return;
+        }
+        if (!disk.LayoutKnown) throw new IOException("无法读取当前布局，请刷新后重试。");
         if (disk.Partitions.Length != 0)
             throw new IOException("此操作用于空盘。有分区的磁盘可以通过扇区备份保存分区表。");
         using (var form = new ChoiceDialog("分区表", Describe(disk) + "\n空盘初始化或转换分区表。"))
@@ -765,7 +914,8 @@ internal sealed class RescueWindow : Form
         {
             { "backup", "备份整盘" }, { "backup-sectors", "备份指定扇区" }, { "verify", "校验镜像" },
             { "inspect", "查看镜像" }, { "restore", "还原整盘" }, { "restore-sectors", "还原指定扇区" },
-            { "restore-match", "采集目标盘 ID" }, { "restore-matched", "写入匹配镜像" }, { "clone-sectors", "克隆指定扇区" }
+            { "restore-match", "采集目标盘 ID" }, { "restore-matched", "写入匹配镜像" }, { "clone-sectors", "克隆指定扇区" },
+            { "backup-gpt", "备份 GPT 分区表" }, { "restore-gpt", "恢复 GPT 分区表" }
         };
         Run(names[args[0]], async delegate
         {
@@ -784,7 +934,9 @@ internal sealed class RescueWindow : Form
                                 (!String.IsNullOrWhiteSpace(expected.Serial) &&
                                 !String.Equals(expected.Serial, current.Serial, StringComparison.OrdinalIgnoreCase)))
                                 throw new IOException("实际目标盘与选定目标盘不一致，请刷新。");
-                            bool approved = (bool)Invoke(new Func<bool>(() => ConfirmRawWrite(current, whole)));
+                            bool gpt = args[0] == "restore-gpt";
+                            if (gpt) DesktopStorage.CheckBackupSource(expected, current);
+                            bool approved = (bool)Invoke(new Func<bool>(() => ConfirmRawWrite(current, whole, gpt)));
                             if (!approved) throw new OperationCanceledException("已取消写盘。");
                         }, source == null ? (Action<PhysicalDisk>)null :
                             current => DesktopStorage.CheckBackupSource(source, current), selection);
@@ -796,10 +948,11 @@ internal sealed class RescueWindow : Form
         });
     }
 
-    private bool ConfirmRawWrite(PhysicalDisk target, bool whole)
+    private bool ConfirmRawWrite(PhysicalDisk target, bool whole, bool gpt)
     {
         using (var form = new ChoiceDialog("确认写入目标盘", target.Label + "\n" +
-            (whole ? "此操作会覆盖整块目标磁盘。" : "此操作会覆盖选定扇区。")))
+            (whole ? "此操作会覆盖整块目标磁盘。" : gpt ?
+                "此操作会覆盖 GPT 主表、备份表及保护性 MBR。分区位置必须与盘上数据一致。" : "此操作会覆盖选定扇区。")))
         {
             string expected = "ERASE " + target.Number.ToString(CultureInfo.InvariantCulture);
             TextBox text = form.Field("输入 " + expected, "");
@@ -920,7 +1073,8 @@ internal sealed class RescueWindow : Form
                 LayoutKnown = true, PhysicalSector = 4096, Bus = "NVMe", Health = "Healthy",
                 Size = 524288 * unit, Serial = "NV4-24A891", Protected = true, Partitions = new[] {
                     new DesktopPartition { Number = 1, Label = "EFI", Type = "System", Letter = "", Offset = unit, Size = 300 * unit, FileSystem = "FAT32" },
-                    new DesktopPartition { Number = 2, Label = "Windows", Letter = "C", Offset = 301 * unit, Size = 347000 * unit, FileSystem = "NTFS" },
+                    new DesktopPartition { Number = 2, Label = "Windows", Letter = "C", Offset = 301 * unit, Size = 347000 * unit,
+                        FileSystem = "NTFS", VolumeSize = 347000 * unit, Available = 102400 * unit, Cluster = 4096 },
                     new DesktopPartition { Number = 3, Label = "资料", Letter = "D", Offset = 347301 * unit, Size = 129300 * unit, FileSystem = "NTFS" },
                     new DesktopPartition { Number = 4, Label = "恢复环境", Type = "Recovery", Letter = "", Offset = 476601 * unit, Size = 940 * unit, FileSystem = "NTFS" }
                 }},

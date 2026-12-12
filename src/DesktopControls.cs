@@ -36,6 +36,7 @@ internal sealed class PartitionMap : Control
 {
     private DesktopDisk disk;
     private List<MapRegion> regions = new List<MapRegion>();
+    private readonly Dictionary<MapRegion, Rectangle> boxes = new Dictionary<MapRegion, Rectangle>();
     private readonly ToolTip tooltips = new ToolTip();
     private MapRegion tooltipRegion;
     public MapRegion Selected;
@@ -53,18 +54,39 @@ internal sealed class PartitionMap : Control
     {
         disk = value;
         regions = entries;
+        LayoutRegions();
         Selected = null;
         tooltipRegion = null;
         tooltips.SetToolTip(this, "");
         Invalidate();
     }
 
-    private Rectangle BoundsFor(MapRegion item)
+    protected override void OnResize(EventArgs e)
     {
-        int width = Math.Max(1, Width - 2);
-        int left = (int)(item.Offset / (double)disk.Size * width);
-        int right = (int)((item.Offset + item.Size) / (double)disk.Size * width);
-        return new Rectangle(1 + left, 9, Math.Max(2, right - left), Height - 21);
+        base.OnResize(e);
+        LayoutRegions();
+        Invalidate();
+    }
+
+    private void LayoutRegions()
+    {
+        boxes.Clear();
+        if (regions.Count == 0) return;
+        // Reserve a clickable strip for tiny partitions; share the rest by capacity.
+        int width = Math.Max(0, ClientSize.Width - 4);
+        int minimum = Math.Min(32, width / (2 * regions.Count));
+        int proportional = width - minimum * regions.Count;
+        double total = regions.Sum(r => (double)r.Size);
+        double consumed = 0;
+        int left = 2;
+        for (int i = 0; i < regions.Count; i++)
+        {
+            var region = regions[i];
+            consumed += region.Size;
+            int right = 2 + (i + 1) * minimum + (int)Math.Round(consumed / total * proportional);
+            boxes[region] = new Rectangle(left, 5, right - left, Math.Max(0, Height - 10));
+            left = right;
+        }
     }
 
     private static Color Fill(MapRegion item)
@@ -81,20 +103,33 @@ internal sealed class PartitionMap : Control
         if (disk == null || disk.Size <= 0) return;
         foreach (MapRegion item in regions)
         {
-            Rectangle box = BoundsFor(item);
+            Rectangle box = boxes[item];
+            if (box.Width < 1 || box.Height < 1) continue;
+            if (box.Width > 4) box.Width -= 2;
             using (var brush = new SolidBrush(Fill(item))) e.Graphics.FillRectangle(brush, box);
-            Color text = item.Partition == null ? Color.FromArgb(25, 52, 71) : Color.White;
-            if (box.Width >= 73)
+            var part = item.Partition;
+            if (part != null && part.VolumeSize.GetValueOrDefault() > 0 && part.Available.HasValue && box.Width > 50)
             {
-                box.Inflate(-8, -3);
-                TextRenderer.DrawText(e.Graphics, Caption(item), Font, box, text,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                double fraction = Math.Max(0, Math.Min(1, 1 - part.Available.Value / (double)part.VolumeSize.Value));
+                int track = box.Width - 16;
+                using (var shade = new SolidBrush(Color.FromArgb(75, Color.White)))
+                    e.Graphics.FillRectangle(shade, box.Left + 8, box.Bottom - 10, track, 4);
+                e.Graphics.FillRectangle(Brushes.White, box.Left + 8, box.Bottom - 10, (int)(track * fraction), 4);
+            }
+            Color text = item.Partition == null ? Color.FromArgb(25, 52, 71) : Color.White;
+            if (box.Width >= 24)
+            {
+                string label = box.Width >= 105 ? Caption(item) : part == null ? "…" : part.Number.ToString();
+                TextRenderer.DrawText(e.Graphics, label, Font, box, text, TextFormatFlags.HorizontalCenter |
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix |
+                    TextFormatFlags.SingleLine);
             }
             if (ReferenceEquals(item, Selected))
             {
-                Rectangle outline = BoundsFor(item);
-                outline.Width -= 1;
-                using (var pen = new Pen(Color.FromArgb(229, 152, 33), 2))
+                Rectangle outline = box;
+                outline.Width--;
+                outline.Height--;
+                using (var pen = new Pen(Color.FromArgb(245, 171, 45), 3))
                     e.Graphics.DrawRectangle(pen, outline);
             }
         }
@@ -103,17 +138,21 @@ internal sealed class PartitionMap : Control
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
-        MapRegion hit = regions.FirstOrDefault(item => BoundsFor(item).Contains(e.Location));
-        if (hit != null && SelectPart != null) SelectPart(hit);
+        if (e.Button != MouseButtons.Left && (e.Button != MouseButtons.Right || ContextMenuStrip == null)) return;
+        MapRegion hit = regions.FirstOrDefault(item => boxes[item].Contains(e.Location));
+        if (SelectPart != null && (hit != null || e.Button == MouseButtons.Right)) SelectPart(hit);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        MapRegion hit = regions.FirstOrDefault(item => BoundsFor(item).Contains(e.Location));
+        MapRegion hit = regions.FirstOrDefault(item => boxes[item].Contains(e.Location));
         if (ReferenceEquals(hit, tooltipRegion)) return;
         tooltipRegion = hit;
-        tooltips.SetToolTip(this, hit == null ? "" : Caption(hit));
+        SectorRange extent;
+        string bounds = hit != null && PartitionSelection.TryRange(disk, hit, out extent) ?
+            String.Format("\nLBA {0:N0} – {1:N0}", extent.First, extent.Last) : "";
+        tooltips.SetToolTip(this, hit == null ? "" : Caption(hit) + bounds + "\n小分区已放大显示");
     }
 
     private static string Caption(MapRegion item)

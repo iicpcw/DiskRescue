@@ -17,6 +17,10 @@ internal sealed class DesktopDisk
     public string Style { get; set; }
     public long Size { get; set; }
     public int Sector { get; set; }
+    public int PhysicalSector { get; set; }
+    public string Bus { get; set; }
+    public string Health { get; set; }
+    public bool LayoutKnown { get; set; }
     public bool Offline { get; set; }
     public bool ReadOnly { get; set; }
     public bool Protected { get; set; }
@@ -39,6 +43,12 @@ internal sealed class DesktopPartition
     public string Type { get; set; }
     public string Label { get; set; }
     public string FileSystem { get; set; }
+    public string Guid { get; set; }
+    public string TypeGuid { get; set; }
+    public string VolumePath { get; set; }
+    public long? VolumeSize { get; set; }
+    public long? Available { get; set; }
+    public long? Cluster { get; set; }
     public bool Protected { get; set; }
 }
 
@@ -55,6 +65,7 @@ internal static class DesktopStorage
 $rows = @(Get-Disk | Sort-Object Number | ForEach-Object {
     $disk = $_
     $parts = @()
+    $known = $disk.PartitionStyle -eq 'RAW'
     if ($disk.PartitionStyle -ne 'RAW') {
         $parts = @(Get-Partition -DiskNumber $disk.Number -ErrorAction SilentlyContinue |
             Sort-Object Offset | ForEach-Object {
@@ -68,9 +79,16 @@ $rows = @(Get-Disk | Sort-Object Number | ForEach-Object {
                 Type = [string]$part.Type
                 Label = [string]$volume.FileSystemLabel
                 FileSystem = [string]$volume.FileSystem
+                Guid = [string]$part.Guid
+                TypeGuid = [string]$part.GptType
+                VolumePath = [string]$volume.Path
+                VolumeSize = if ($null -ne $volume) { [long]$volume.Size }
+                Available = if ($null -ne $volume) { [long]$volume.SizeRemaining }
+                Cluster = if ($null -ne $volume) { [long]$volume.AllocationUnitSize }
                 Protected = [bool]($part.IsSystem -or $part.IsBoot -or $part.IsHidden -or $part.IsReadOnly)
             }
         })
+        $known = $null -ne $disk.NumberOfPartitions -and $parts.Count -eq $disk.NumberOfPartitions
     }
     [pscustomobject]@{
         Number = [int]$disk.Number
@@ -81,6 +99,10 @@ $rows = @(Get-Disk | Sort-Object Number | ForEach-Object {
         Style = [string]$disk.PartitionStyle
         Size = [long]$disk.Size
         Sector = [int]$disk.LogicalSectorSize
+        PhysicalSector = [int]$disk.PhysicalSectorSize
+        Bus = [string]$disk.BusType
+        Health = [string]$disk.HealthStatus
+        LayoutKnown = $known
         Offline = [bool]$disk.IsOffline
         ReadOnly = [bool]$disk.IsReadOnly
         Protected = [bool]($disk.IsSystem -or $disk.IsBoot)
@@ -94,6 +116,24 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress
     {
         var serializer = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
         return serializer.Deserialize<DesktopDisk[]>(Invoke(ReadInventory));
+    }
+
+    public static void CheckBackupSource(DesktopDisk selected, PhysicalDisk raw)
+    {
+        var current = Scan().SingleOrDefault(disk => disk.Number == selected.Number);
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        if (current == null || raw.Number != selected.Number || raw.Length != selected.Size ||
+            raw.Sector != selected.Sector || current.Size != selected.Size || current.Sector != selected.Sector ||
+            !comparer.Equals(current.Id, selected.Id) || !comparer.Equals(current.Path, selected.Path) ||
+            !comparer.Equals(current.Serial, selected.Serial) ||
+            (!String.IsNullOrWhiteSpace(selected.Serial) && !comparer.Equals(raw.Serial, selected.Serial)))
+            throw new IOException("实际源盘与选定源盘不一致，请刷新。");
+        if (selected.LayoutKnown &&
+            (!current.LayoutKnown || !String.Equals(current.Style, selected.Style, StringComparison.OrdinalIgnoreCase) ||
+                current.Partitions.Length != selected.Partitions.Length ||
+                !current.Partitions.Zip(selected.Partitions, (a, b) => a.Number == b.Number &&
+                    a.Offset == b.Offset && a.Size == b.Size && comparer.Equals(a.Guid, b.Guid)).All(match => match)))
+            throw new IOException("源盘分区布局已改变或暂时不可读，请刷新后重新选择。");
     }
 
     public static void Online(DesktopDisk disk, bool online)

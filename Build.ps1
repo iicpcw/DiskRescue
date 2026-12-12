@@ -8,7 +8,7 @@ $output = (New-Item -Path $OutputDirectory -ItemType Directory -Force).FullName
 $source = Join-Path $PSScriptRoot 'src'
 $core = @('Program.cs', 'Disk.cs', 'Imaging.cs', 'Matching.cs', 'SelfTest.cs') |
     ForEach-Object { Join-Path $source $_ }
-$desktop = @('Desktop.cs', 'DesktopStorage.cs', 'DesktopControls.cs', 'RecoveryScan.cs') |
+$desktop = @('Desktop.cs', 'DesktopStorage.cs', 'DesktopControls.cs', 'RecoveryScan.cs', 'PartitionSelection.cs', 'ImageSectors.cs') |
     ForEach-Object { Join-Path $source $_ }
 $manifest = Join-Path $source 'Desktop.manifest'
 $references = '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll'

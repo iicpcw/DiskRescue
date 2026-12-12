@@ -6,7 +6,9 @@ DiskRescue 提供 Windows x64 图形版和命令行版。双击 `DiskRescue-GUI.
 
 ## 图形界面
 
-- 左侧选择物理磁盘，右侧核对序列号、容量、联机状态、分区条和未分配空间。点击分区条或表格即可选中区域。
+- 左侧选择物理磁盘，右侧核对序列号、接口、容量、联机状态、分区条和未分配空间。点击分区条或表格即可查看起止 LBA、GUID 和可获取的卷容量信息。
+- 指定扇区备份与克隆可在分区图或列表中同时勾选多个分区，也可追加手工 LBA。确认前可查看每个区域的覆盖情况和镜像大小。备份后可在“镜像检查”中查看覆盖摘要，分区外区域需单独选择。
+- “镜像检查”可按原盘 LBA 只读查看镜像扇区的十六进制和 ASCII。镜像中缺失的扇区会明确提示，可另行运行 SHA-256 校验。
 - “备份磁盘”和“还原镜像”覆盖整盘与指定扇区。已用块备份和生成匹配镜像使用包内的 Linux 救援脚本，图形界面可以采集匹配 ID、校验和写入生成的镜像。
 - “创建分区”使用选定的未分配空间，可一起格式化新分区为 NTFS。“调整大小”使用 Windows 报告的容量范围，适用于 Windows 支持调整的 NTFS 和 ReFS 数据分区。“分区表”在空盘上设置 GPT 或 MBR。分区操作对系统盘、启动盘和只读盘禁用。 [微软分区调整文档](https://learn.microsoft.com/powershell/module/storage/resize-partition) · [微软磁盘初始化文档](https://learn.microsoft.com/powershell/module/storage/initialize-disk)
 - “文件恢复”可以选单个分区或整个磁盘。按文件系统恢复时，用已安装的 Windows File Recovery 扫描带盘符的 Windows 卷。NTFS 模式会解除默认的扩展名过滤并尝试恢复系统文件和无主数据流的文件。图形界面不要求提供文件名。 [微软文件恢复说明](https://support.microsoft.com/en-us/windows/experience/backup-recovery/windows-file-recovery)

@@ -14,18 +14,19 @@ internal sealed class MapRegion
     public long Size;
     private const long SmallGap = 2 * DesktopStorage.MiB;
 
-    public static List<MapRegion> Build(DesktopDisk disk)
+    public static List<MapRegion> Build(DesktopDisk disk, bool showSmallGaps = false)
     {
         var result = new List<MapRegion>();
+        long gapThreshold = showSmallGaps ? 1 : SmallGap;
         long position = 0;
         foreach (DesktopPartition partition in disk.Partitions.OrderBy(part => part.Offset))
         {
-            if (partition.Offset - position >= SmallGap)
+            if (partition.Offset - position >= gapThreshold)
                 result.Add(new MapRegion { Offset = position, Size = partition.Offset - position });
             result.Add(new MapRegion { Partition = partition, Offset = partition.Offset, Size = partition.Size });
             position = Math.Max(position, partition.Offset + partition.Size);
         }
-        if (disk.Size - position >= SmallGap)
+        if (disk.Size - position >= gapThreshold)
             result.Add(new MapRegion { Offset = position, Size = disk.Size - position });
         return result;
     }

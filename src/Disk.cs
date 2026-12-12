@@ -31,6 +31,7 @@ public sealed class DiskImage
     public string FirmwareEntries;
     public string CreatedUtc;
     public string TargetProfile;
+    public string Selection;
 
     [XmlIgnore] public bool WholeDisk { get { return Mode == "disk" || Mode == "used"; } }
 

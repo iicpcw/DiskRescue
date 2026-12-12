@@ -111,7 +111,8 @@ DiskRescue 0.1
         }
     }
 
-    internal static void Run(string[] args, Action<PhysicalDisk, bool> confirmWrite = null)
+    internal static void Run(string[] args, Action<PhysicalDisk, bool> confirmWrite = null,
+        Action<PhysicalDisk> validateSource = null, string selection = null)
     {
         string command = args[0].ToLowerInvariant();
         switch (command)
@@ -120,9 +121,9 @@ DiskRescue 0.1
             case "-h": RequireArgs(args, 1); Help(); break;
             case "list": RequireArgs(args, 1); ListDisks(); break;
             case "probe": RequireArgs(args, 2); Probe(DiskNumber(args[1])); break;
-            case "backup": RequireArgs(args, 3); Backup(DiskNumber(args[1]), ImagePath(args[2]), null); break;
+            case "backup": RequireArgs(args, 3); Backup(DiskNumber(args[1]), ImagePath(args[2]), null, validateSource, selection); break;
             case "backup-sectors":
-                RequireArgs(args, 4); Backup(DiskNumber(args[1]), ImagePath(args[2]), args[3]); break;
+                RequireArgs(args, 4); Backup(DiskNumber(args[1]), ImagePath(args[2]), args[3], validateSource, selection); break;
             case "inspect":
                 RequireArgs(args, 2); ShowManifest(Imaging.ReadManifest(ImagePath(args[1]))); break;
             case "verify": RequireArgs(args, 2); Verify(ImagePath(args[1])); break;
@@ -137,7 +138,7 @@ DiskRescue 0.1
                 break;
             case "clone-sectors":
                 RequireArgs(args, 4);
-                CloneSectors(DiskNumber(args[1]), DiskNumber(args[2]), args[3], confirmWrite ?? Confirm);
+                CloneSectors(DiskNumber(args[1]), DiskNumber(args[2]), args[3], confirmWrite ?? Confirm, validateSource);
                 break;
             case "self-test": RequireArgs(args, 1); SelfTest.Run(); break;
             default: throw new ArgumentException("未知命令。运行 DiskRescue --help 查看用法。");
@@ -193,13 +194,16 @@ DiskRescue 0.1
         }
     }
 
-    private static void Backup(int source, string path, string ranges)
+    private static void Backup(int source, string path, string ranges, Action<PhysicalDisk> validateSource, string selection)
     {
         if (File.Exists(path)) throw new IOException("镜像已存在，请选择新的文件名。");
         using (var disk = new PhysicalDisk(source, false, false))
         {
+            if (validateSource != null) validateSource(disk);
             Console.WriteLine("源盘 " + disk.Label);
             DiskImage plan = Imaging.Plan(disk.Length, disk.Sector, ranges);
+            plan.Selection = selection;
+            if (!String.IsNullOrWhiteSpace(selection)) Console.WriteLine(selection);
             plan.Source = disk.Label;
             try { plan.DetectedSystem = Detection.Probe(disk); }
             catch (IOException error) { plan.DetectedSystem = "探测未完成：" + error.Message; }
@@ -228,6 +232,8 @@ DiskRescue 0.1
         Console.WriteLine("备份时间 UTC：" + plan.CreatedUtc);
         Console.WriteLine("源盘：" + plan.Source);
         Console.WriteLine("自动探测：" + plan.DetectedSystem);
+        if (!String.IsNullOrWhiteSpace(plan.Selection))
+            Console.WriteLine("备份时记录的覆盖情况：" + Environment.NewLine + plan.Selection);
         Console.WriteLine("救援环境启动方式：" + plan.FirmwareMode);
         Console.WriteLine("SHA-256（扇区布局与镜像内容）：" + plan.Digest);
         Console.WriteLine("备份时当前主机固件启动项：" + Environment.NewLine + plan.FirmwareEntries);
@@ -274,12 +280,14 @@ DiskRescue 0.1
             "指定扇区还原和回读校验完成。");
     }
 
-    private static void CloneSectors(int source, int target, string ranges, Action<PhysicalDisk, bool> confirmWrite)
+    private static void CloneSectors(int source, int target, string ranges, Action<PhysicalDisk, bool> confirmWrite,
+        Action<PhysicalDisk> validateSource)
     {
         if (source == target) throw new ArgumentException("源盘和目标盘必须是两块不同的磁盘。");
         using (var reader = new PhysicalDisk(source, false, false))
         using (var writer = new PhysicalDisk(target, false, true))
         {
+            if (validateSource != null) validateSource(reader);
             if (reader.Serial != "未知" && String.Equals(reader.Serial, writer.Serial, StringComparison.OrdinalIgnoreCase) &&
                 String.Equals(reader.Model, writer.Model, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("两块磁盘报告相同型号和序列号，无法安全区分。");

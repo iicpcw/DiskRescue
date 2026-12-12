@@ -1,6 +1,8 @@
 # DiskRescue
 
-[下载 Windows x64 试用版](https://github.com/iicpcw/DiskRescue/releases/latest)
+[Windows x64 预览版](https://github.com/iicpcw/DiskRescue/releases/tag/v0.4.0-preview) · [Linux .deb 预览版](https://github.com/iicpcw/DiskRescue/releases/tag/v0.5.0-preview)
+
+Linux 版包含图形界面和 `diskrescue` 命令。Debian 系发行版可用 `sudo apt install ./diskrescue_0.5.0~preview1_all.deb` 安装。 [Linux 使用说明](linux/README.md)
 
 DiskRescue 提供 Windows x64 图形版和命令行版。双击 `DiskRescue-GUI.exe` 使用图形界面，或在管理员命令提示符中运行 `DiskRescue.exe`。WinPE 中的命令行版需要 WinPE-NetFX 及其依赖。图形版的磁盘概览和分区操作还需要 Windows PowerShell 和 Storage WMI。基础版 WinPE 可能缺少这些组件。 [微软 WinPE 可选组件](https://learn.microsoft.com/zh-cn/windows-hardware/manufacture/desktop/winpe-add-packages--optional-components-reference?view=windows-11)
 

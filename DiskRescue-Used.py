@@ -97,7 +97,8 @@ def require_manifest(path, mode=None):
     root = ET.fromstring(data)
     actual_mode = root.findtext("Mode")
     if (root.tag != "DiskImage" or root.findtext("Version") != "1"
-            or actual_mode not in ("disk", "used") or (mode is not None and mode != actual_mode)):
+            or actual_mode not in ("disk", "used", "sectors", "gpt")
+            or (mode is not None and mode != actual_mode)):
         raise BackupError("需要受支持的 DiskRescue 整盘或已用块镜像清单。")
     mode = actual_mode
     length = int(root.findtext("DiskBytes", ""))
@@ -105,11 +106,12 @@ def require_manifest(path, mode=None):
     check_geometry(length, sector)
     target_profile = root.findtext("TargetProfile", "").strip()
     expected = root.findtext("Digest", "").strip()
-    if not HEX_DIGEST.fullmatch(expected) or (target_profile and not HEX_DIGEST.fullmatch(target_profile)):
+    if not HEX_DIGEST.fullmatch(expected) or (target_profile and
+            (mode not in ("disk", "used") or not HEX_DIGEST.fullmatch(target_profile))):
         raise BackupError("镜像摘要或目标盘指纹无效。")
     spans = [(int(node.findtext("First", "")), int(node.findtext("Last", "")) + 1)
              for node in root.findall("Ranges/SectorRange")]
-    if not spans or len(spans) > MAX_RANGES:
+    if not spans or len(spans) > (MAX_RANGES if mode == "used" else 4096):
         raise BackupError("扇区范围数量无效。")
     capacity = length // sector
     last_stop = -1
@@ -117,7 +119,7 @@ def require_manifest(path, mode=None):
         if not last_stop < first < stop <= capacity:
             raise BackupError("扇区范围越界、重叠或未排序。")
         last_stop = stop
-    if spans[0][0] != 0 or spans[-1][1] != capacity:
+    if mode in ("disk", "used") and (spans[0][0] != 0 or spans[-1][1] != capacity):
         raise BackupError("镜像清单未保存首尾扇区。")
     if mode == "disk" and spans != [(0, capacity)]:
         raise BackupError("整盘镜像的范围无效。")
@@ -568,6 +570,8 @@ def restore(source, destination):
         if profile:
             raise BackupError("带目标 ID 绑定的镜像请使用 Windows EXE 的 restore-matched。")
         mode = root.findtext("Mode")
+        if mode not in ("disk", "used"):
+            raise BackupError("仅可用此命令还原整盘或已用块镜像。")
         packed_length = sum(stop - first for first, stop in spans) * sector
         if image_stat.st_size != packed_length:
             raise BackupError("镜像字节长度与清单不一致。")

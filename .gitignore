@@ -1,0 +1,7 @@
+dist/
+__pycache__/
+*.pyc
+*.img
+*.img.xml
+*.img.match
+*.incomplete

@@ -1,0 +1,2 @@
+bbd8927585c4e79816a7e9e9d53b2859cceed7698c1d9cab2d8d9542596222b1  DiskRescue-0.6.0-preview-win-x64.zip
+b0688107cb08db8759d7fd0acbd680db95395e60cd422efb914043dce9263444  diskrescue_0.6.0~preview1_all.deb

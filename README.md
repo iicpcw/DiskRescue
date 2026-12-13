@@ -1,10 +1,16 @@
 # DiskRescue
 
+## 0.6.0 预览版
+
+- F12 用于快速检查系统报告的分区布局。要核对 GPT 主备表，请使用“磁盘工具”或 Linux 的“查看 / 检查”菜单，单独运行只读 GPT 检查。它不会修复分区表，也不能证明文件系统或启动项完好。
+- Linux 还原与克隆不预选目标盘。选盘时核对设备、容量和序列号，在终端再次确认实际覆盖范围。清单仅管理员可读时，镜像类型与容量由终端核验。支持磁盘序列计数的系统会复核设备是否已重新连接。
+- 原始写入操作会覆盖目标数据。请先在独立介质保存备份，系统盘请使用救援环境操作。
+
 按 **F5** 刷新磁盘，按 **F12** 只读检查当前磁盘的分区范围、重叠、扇区对齐及可获取的分区标识。结果来自系统枚举，不验证原始 GPT 校验和。MBR 扩展分区包含逻辑分区时可能出现正常重叠。选中分区后按 **Ctrl+C** 可复制详情。
 
-[Windows x64 下载](downloads/DiskRescue-0.5.2-preview-win-x64.zip?raw=true) · [Linux DEB 下载](downloads/diskrescue_0.5.2~preview1_all.deb?raw=true) · [SHA-256](downloads/SHA256SUMS-0.5.2.txt)
+[Windows x64 下载](downloads/DiskRescue-0.6.0-preview-win-x64.zip?raw=true) · [Linux DEB 下载](downloads/diskrescue_0.6.0~preview1_all.deb?raw=true) · [SHA-256](downloads/SHA256SUMS-0.6.0.txt)
 
-Linux 版包含图形界面和 `diskrescue` 命令。Debian 系发行版可用 `sudo apt install ./diskrescue_0.5.2~preview1_all.deb` 安装。 [Linux 使用说明](linux/README.md)
+Linux 版包含图形界面和 `diskrescue` 命令。Debian 系发行版可用 `sudo apt install ./diskrescue_0.6.0~preview1_all.deb` 安装。 [Linux 使用说明](linux/README.md)
 
 DiskRescue 提供 Windows x64 图形版和命令行版。双击 `DiskRescue-GUI.exe` 使用图形界面，或在管理员命令提示符中运行 `DiskRescue.exe`。WinPE 中的命令行版需要 WinPE-NetFX 及其依赖。图形版的磁盘概览和分区操作还需要 Windows PowerShell 和 Storage WMI。基础版 WinPE 可能缺少这些组件。 [微软 WinPE 可选组件](https://learn.microsoft.com/zh-cn/windows-hardware/manufacture/desktop/winpe-add-packages--optional-components-reference?view=windows-11)
 

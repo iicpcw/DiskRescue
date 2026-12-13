@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -142,7 +142,7 @@ internal static class Matching
             return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant();
     }
 
-    public static void Profile(string path, int target)
+    public static void Profile(string path, int target, Action<PhysicalDisk> validateTarget = null)
     {
         DiskImage imagePlan = Imaging.ReadManifest(path);
         if (!imagePlan.WholeDisk || !String.IsNullOrEmpty(imagePlan.TargetProfile))
@@ -150,6 +150,7 @@ internal static class Matching
         using (var image = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         using (var disk = new PhysicalDisk(target, false, false))
         {
+            if (validateTarget != null) validateTarget(disk);
             Console.WriteLine("匹配目标 " + disk.Label);
             Imaging.RequireFit(imagePlan, disk.Length, disk.Sector);
             Imaging.Verify(imagePlan, image, "校验原始整盘镜像");

@@ -45,15 +45,20 @@ internal static class LayoutCheck
             (issues.Count == 0 ? "已读取的分区布局未发现异常。" :
             "有 " + issues.Count + " 项需要核对\r\n" + String.Join("\r\n", issues.Select(x => "• " + x))) +
             "\r\n\r\n仅检查系统报告的分区范围、扇区对齐和可用的分区 GUID。MBR 扩展分区包含逻辑分区时可能正常重叠。" +
-            "本次未读取原始分区表、验证 GPT 校验和或检查文件系统。";
+            "未检查文件系统。要验证 GPT 校验和，请在非系统盘脱机后使用“磁盘工具”中的“检查 GPT 主备表”。";
     }
 
     internal static void ShowFor(Form owner, DesktopDisk disk)
     {
-        using (var f = new Form { Text = "检查分区布局 · 只读", StartPosition = FormStartPosition.CenterParent,
+        ShowReport(owner, "检查分区布局 · 只读", Inspect(disk));
+    }
+
+    internal static void ShowReport(Form owner, string title, string report)
+    {
+        using (var f = new Form { Text = title, StartPosition = FormStartPosition.CenterParent,
             ClientSize = new Size(660,370), MinimumSize = new Size(470,300), Font = owner.Font, Padding = new Padding(14) })
         {
-            var box = new TextBox { Text = Inspect(disk), Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+            var box = new TextBox { Text = report, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
                 Dock = DockStyle.Fill, BackColor = Color.White };
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, FlowDirection = FlowDirection.RightToLeft };
             var close = new Button { Text = "关闭", DialogResult = DialogResult.Cancel, AutoSize = true };

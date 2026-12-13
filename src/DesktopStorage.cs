@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -126,22 +126,45 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress
         return serializer.Deserialize<DesktopDisk[]>(Invoke(ReadInventory));
     }
 
-    public static void CheckBackupSource(DesktopDisk selected, PhysicalDisk raw)
+    internal static bool SameDevice(DesktopDisk selected, DesktopDisk current)
     {
-        var current = Scan().SingleOrDefault(disk => disk.Number == selected.Number);
         var comparer = StringComparer.OrdinalIgnoreCase;
-        if (current == null || raw.Number != selected.Number || raw.Length != selected.Size ||
-            raw.Sector != selected.Sector || current.Size != selected.Size || current.Sector != selected.Sector ||
-            !comparer.Equals(current.Id, selected.Id) || !comparer.Equals(current.Path, selected.Path) ||
-            !comparer.Equals(current.Serial, selected.Serial) ||
-            (!String.IsNullOrWhiteSpace(selected.Serial) && !comparer.Equals(raw.Serial, selected.Serial)))
-            throw new IOException("实际源盘与选定源盘不一致，请刷新。");
-        if (selected.LayoutKnown &&
-            (!current.LayoutKnown || !String.Equals(current.Style, selected.Style, StringComparison.OrdinalIgnoreCase) ||
+        return selected != null && current != null && selected.Number == current.Number &&
+            selected.Size == current.Size && selected.Sector == current.Sector &&
+            comparer.Equals(selected.Id, current.Id) && comparer.Equals(selected.Path, current.Path) &&
+            comparer.Equals(selected.Serial, current.Serial) && comparer.Equals(selected.Name, current.Name);
+    }
+
+    internal static void CheckSelection(DesktopDisk selected, DesktopDisk current, bool write)
+    {
+        string role = write ? "目标盘" : "源盘";
+        if (!SameDevice(selected, current))
+            throw new IOException(role + "已断开或设备信息发生变化，请刷新后重新选择。");
+        if (write && (selected.Protected || current.Protected || selected.ReadOnly || current.ReadOnly ||
+                !selected.Offline || !current.Offline))
+            throw new IOException("目标盘必须是已脱机、可写的非系统盘，请刷新后重新选择。");
+        if (write && String.IsNullOrWhiteSpace(selected.Id) && String.IsNullOrWhiteSpace(selected.Serial))
+            throw new IOException("未获取到目标盘唯一标识或序列号，无法可靠核对设备。已停止写入。");
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        if ((write && (!comparer.Equals(current.Style, selected.Style) || current.LayoutKnown != selected.LayoutKnown)) ||
+            (selected.LayoutKnown &&
+            (!current.LayoutKnown || !comparer.Equals(current.Style, selected.Style) ||
+                current.Partitions == null || selected.Partitions == null ||
                 current.Partitions.Length != selected.Partitions.Length ||
                 !current.Partitions.Zip(selected.Partitions, (a, b) => a.Number == b.Number &&
-                    a.Offset == b.Offset && a.Size == b.Size && comparer.Equals(a.Guid, b.Guid)).All(match => match)))
-            throw new IOException("源盘分区布局已改变或暂时不可读，请刷新后重新选择。");
+                    a.Offset == b.Offset && a.Size == b.Size && comparer.Equals(a.Guid, b.Guid)).All(match => match))))
+            throw new IOException(role + "分区布局已改变或暂时不可读，请刷新后重新选择。");
+    }
+
+    public static void CheckBackupSource(DesktopDisk selected, PhysicalDisk raw, bool write = false)
+    {
+        if (selected == null || raw.Number != selected.Number || raw.Length != selected.Size ||
+            raw.Sector != selected.Sector || (!String.IsNullOrWhiteSpace(selected.Serial) &&
+            !String.Equals(raw.Serial, selected.Serial, StringComparison.OrdinalIgnoreCase)))
+            throw new IOException((write ? "目标盘" : "源盘") + "与选定磁盘不一致，请刷新。");
+        var current = Scan().SingleOrDefault(disk => disk.Number == selected.Number);
+        CheckSelection(selected, current, write);
+        if (write) raw.RequireOffline(true);
     }
 
     public static void Online(DesktopDisk disk, bool online)
@@ -199,10 +222,16 @@ Resize-Partition -InputObject $part -Size $size -Confirm:$false
         Invoke(VolumeChangeScript(disk, part, letter, value));
     }
 
+    internal static bool CanEditVolume(DesktopDisk disk, DesktopPartition part)
+    {
+        return disk != null && part != null && !disk.Protected && !disk.ReadOnly && !disk.Offline && disk.LayoutKnown &&
+            !part.Protected && !String.IsNullOrWhiteSpace(part.VolumePath) &&
+            (part.FileSystem == "NTFS" || part.FileSystem == "ReFS");
+    }
+
     internal static string VolumeChangeScript(DesktopDisk disk, DesktopPartition part, bool letter, string value)
     {
-        if (disk.Protected || disk.ReadOnly || disk.Offline || !disk.LayoutKnown || part.Protected ||
-            String.IsNullOrWhiteSpace(part.VolumePath) || (part.FileSystem != "NTFS" && part.FileSystem != "ReFS"))
+        if (!CanEditVolume(disk, part))
             throw new IOException("请选择联机、可写的 NTFS 或 ReFS 数据卷。");
         if (letter && !IsDriveLetter(value)) throw new ArgumentException("盘符无效。");
         if (!letter && (String.IsNullOrWhiteSpace(value) || value.Length > 32 ||

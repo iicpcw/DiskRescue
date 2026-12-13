@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -113,7 +113,7 @@ DiskRescue 0.1
         }
     }
 
-    internal static void Run(string[] args, Action<PhysicalDisk, bool> confirmWrite = null,
+    internal static void Run(string[] args, Action<PhysicalDisk, DiskImage> confirmWrite = null,
         Action<PhysicalDisk> validateSource = null, string selection = null)
     {
         string command = args[0].ToLowerInvariant();
@@ -134,7 +134,7 @@ DiskRescue 0.1
                 RequireArgs(args, 2); ShowManifest(Imaging.ReadManifest(ImagePath(args[1]))); break;
             case "verify": RequireArgs(args, 2); Verify(ImagePath(args[1])); break;
             case "restore-match":
-                RequireArgs(args, 3); Matching.Profile(ImagePath(args[1]), DiskNumber(args[2])); break;
+                RequireArgs(args, 3); Matching.Profile(ImagePath(args[1]), DiskNumber(args[2]), validateSource); break;
             case "restore":
             case "restore-sectors":
             case "restore-matched":
@@ -257,7 +257,7 @@ DiskRescue 0.1
         Console.WriteLine("镜像和扇区布局校验通过。");
     }
 
-    private static void Restore(string path, int target, bool whole, bool matched, Action<PhysicalDisk, bool> confirmWrite)
+    private static void Restore(string path, int target, bool whole, bool matched, Action<PhysicalDisk, DiskImage> confirmWrite)
     {
         DiskImage plan = Imaging.ReadManifest(path);
         if (plan.Mode == "gpt") throw new IOException("GPT 分区表镜像请使用 restore-gpt。");
@@ -281,7 +281,7 @@ DiskRescue 0.1
                     Imaging.Compare(Matching.Fingerprint(profile), plan.TargetProfile,
                         "目标盘当前 ID 或分区布局已改变，和选定的匹配方案不一致。");
                 }
-                confirmWrite(destination, whole);
+                confirmWrite(destination, plan);
                 destination.RequireOffline(true);
                 Imaging.Restore(plan, Imaging.Reader(image), true, destination.Read,
                     destination.Write, destination.Flush, true);
@@ -306,7 +306,7 @@ DiskRescue 0.1
         Console.WriteLine("GPT 主表、备份表和保护性 MBR 已备份。请保留 IMG 和同名 .img.xml。");
     }
 
-    private static void RestoreGpt(string path, int target, Action<PhysicalDisk, bool> confirmWrite)
+    private static void RestoreGpt(string path, int target, Action<PhysicalDisk, DiskImage> confirmWrite)
     {
         var plan = Imaging.ReadManifest(path);
         using (var image = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -318,7 +318,7 @@ DiskRescue 0.1
                     throw new IOException("GPT 恢复要求目标盘字节容量和逻辑扇区大小完全一致。");
                 Console.WriteLine("分区表来源 " + plan.Source);
                 Console.WriteLine("将覆写目标盘 GPT 元数据并保留镜像中的 GUID。分区位置必须与目标数据一致。");
-                confirmWrite(disk, false);
+                confirmWrite(disk, plan);
                 disk.RequireOffline(true);
                 GptTables.Restore(plan, Imaging.Reader(image), disk.Read, disk.Write, disk.Flush);
             }
@@ -326,7 +326,7 @@ DiskRescue 0.1
         Console.WriteLine("GPT 分区表恢复和回读校验完成。");
     }
 
-    private static void CloneSectors(int source, int target, string ranges, Action<PhysicalDisk, bool> confirmWrite,
+    private static void CloneSectors(int source, int target, string ranges, Action<PhysicalDisk, DiskImage> confirmWrite,
         Action<PhysicalDisk> validateSource)
     {
         if (source == target) throw new ArgumentException("源盘和目标盘必须是两块不同的磁盘。");
@@ -340,7 +340,7 @@ DiskRescue 0.1
             DiskImage plan = Imaging.Plan(reader.Length, reader.Sector, ranges);
             Imaging.RequireFit(plan, writer.Length, writer.Sector);
             Console.WriteLine("源盘 " + reader.Label);
-            confirmWrite(writer, false);
+            confirmWrite(writer, plan);
             reader.RequireOffline(false);
             writer.RequireOffline(true);
             plan.Digest = Imaging.Transfer(plan, reader.Read, null, false, false, "预读源盘指定扇区");
@@ -350,10 +350,21 @@ DiskRescue 0.1
         Console.WriteLine("指定扇区克隆和回读校验完成。");
     }
 
-    private static void Confirm(PhysicalDisk target, bool whole)
+    internal static string WriteCoverage(DiskImage plan)
+    {
+        long bytes = plan.WholeDisk ? plan.DiskBytes : plan.PayloadBytes;
+        string ranges = plan.WholeDisk ? "0-" + (plan.DiskBytes / plan.SectorBytes - 1).ToString(CultureInfo.InvariantCulture) :
+            String.Join(", ", plan.Ranges.Select(r => r.First == r.Last ? r.First.ToString(CultureInfo.InvariantCulture) :
+                String.Format(CultureInfo.InvariantCulture, "{0}-{1}", r.First, r.Last)));
+        return String.Format(CultureInfo.InvariantCulture, "{0:N0} 个扇区 · {1:N0} 字节", bytes / plan.SectorBytes, bytes) +
+            Environment.NewLine + "LBA " + ranges;
+    }
+
+    private static void Confirm(PhysicalDisk target, DiskImage plan)
     {
         Console.WriteLine("目标盘 " + target.Label);
-        Console.WriteLine(whole ? "操作将覆盖目标盘全部数据。" : "操作将覆盖指定扇区。若选到分区表或文件系统元数据，目标盘可能无法访问。");
+        Console.WriteLine(WriteCoverage(plan));
+        Console.WriteLine(plan.WholeDisk ? "操作将覆盖目标盘全部数据。" : "操作将覆盖指定扇区。若选到分区表或文件系统元数据，目标盘可能无法访问。");
         if (Console.IsInputRedirected)
             throw new OperationCanceledException("写盘确认必须在交互终端输入。");
         string expected = "ERASE " + target.Number.ToString(CultureInfo.InvariantCulture);

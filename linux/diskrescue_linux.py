@@ -24,7 +24,7 @@ import diskrescue_used as used
 import diskrescue_match as match
 
 Error = used.BackupError
-VERSION = "0.5.2"
+VERSION = "0.6.0"
 CHUNK = used.CHUNK_BYTES
 COLUMNS = "PATH,TYPE,SIZE,LOG-SEC,PHY-SEC,MODEL,SERIAL,FSTYPE,LABEL,PTTYPE,PARTUUID,UUID,MOUNTPOINT,RO"
 
@@ -42,6 +42,12 @@ def inventory():
 
     def offsets(items):
         for row in items:
+            if row["type"] in ("disk", "loop"):
+                try:
+                    node = Path(row["path"]).resolve().name
+                    row["diskseq"] = int((Path("/sys/class/block") / node / "diskseq").read_text())
+                except (OSError, ValueError):
+                    row["diskseq"] = None
             if row["type"] == "part":
                 try:
                     node = Path(row["path"]).resolve().name
@@ -129,15 +135,17 @@ def reader(path, raw_sector=None):
             yield size, sector, lambda start, count, strict=False: exact(file, start, count)
 
 
-def gpt(size, sector, read):
+def gpt(size, sector, read, report=None):
     last = size // sector - 1
     if last < 5:
         raise Error("磁盘太小，无法容纳 GPT。")
-    mbr = read(0, sector)
-    records = [mbr[i:i+16] for i in range(446, 510, 16) if any(mbr[i:i+16])]
-    if (mbr[510:512] != b"\x55\xaa" or len(records) != 1 or records[0][0] != 0
-            or records[0][4] != 0xee or struct.unpack_from("<II", records[0], 8) != (1, min(last, 0xffffffff))):
-        raise Error("保护性 MBR 无效，仅支持标准 GPT。")
+
+    def protective_mbr():
+        mbr = read(0, sector)
+        records = [mbr[i:i+16] for i in range(446, 510, 16) if any(mbr[i:i+16])]
+        if (mbr[510:512] != b"\x55\xaa" or len(records) != 1 or records[0][0] != 0
+                or records[0][4] != 0xee or struct.unpack_from("<II", records[0], 8) != (1, min(last, 0xffffffff))):
+            raise Error("未识别到标准保护性 MBR。MBR 磁盘和混合分区表不适用此检查。")
 
     def header(lba, alternate):
         data = bytearray(read(lba * sector, sector))
@@ -153,13 +161,32 @@ def gpt(size, sector, read):
                 or not 3 <= low <= high < last - 1 or not any(identifier) or not count
                 or entry_size < 128 or entry_size & (entry_size - 1) or amount > CHUNK or not valid_position):
             raise Error(f"GPT 头校验失败，LBA {lba}。")
+        if report is not None and (data[20:24] != bytes(4) or amount < 16384):
+            raise Error(f"GPT 头保留字段非零或分区表小于 16 KiB，LBA {lba}。")
         array = read(entries * sector, blocks * sector)[:amount]
         if zlib.crc32(array) != entries_crc:
             raise Error(f"GPT 条目校验失败，LBA {entries}。")
         return (identifier, low, high, entry_size, array), (entries, entries + blocks)
 
-    primary, first_range = header(1, last)
-    backup, last_range = header(last, 1)
+    if report is None:
+        protective_mbr()
+        primary, first_range = header(1, last)
+        backup, last_range = header(last, 1)
+    else:
+        # Diagnose both copies even when one is damaged. Backup and restore stay fail-fast.
+        copies = []
+        failures = []
+        for label, check, args in (("保护性 MBR", protective_mbr, ()),
+                                   ("GPT 主表", header, (1, last)),
+                                   ("GPT 备份表", header, (last, 1))):
+            try:
+                copies.append(check(*args))
+                report(f"{label} · 结构检查通过" if not args else f"{label} · 表头及分区条目 CRC32 通过")
+            except (Error, OSError) as exc:
+                failures.append(f"{label} · {exc}")
+        if failures:
+            raise Error("\n".join(failures))
+        _, (primary, first_range), (backup, last_range) = copies
     if primary != backup:
         raise Error("GPT 主表与备份表不一致。")
     identifier, low, high, stride, array = primary
@@ -180,6 +207,17 @@ def gpt(size, sector, read):
             stop - first for first, stop in intervals):
         raise Error("GPT 分区范围重叠。")
     return disk_id, parts, used.merge_spans([(0, 2), first_range, last_range, (last, last + 1)])
+
+
+def check_gpt(source, raw_sector=None):
+    if raw_sector is not None and source.is_file() and used.sidecar(source).exists():
+        raise Error("带清单的镜像已记录逻辑扇区大小，请省略 --sector-size。")
+    with reader(source, raw_sector) as (size, sector, read):
+        print(f"只读检查 GPT · {source} · 每扇区 {sector} 字节 · 共 {size // sector:,} 个扇区", flush=True)
+        disk_id, parts, _ = gpt(size, sector, lambda offset, count: read(offset, count, True),
+                                report=lambda line: print(line, flush=True))
+        print(f"主备表一致，分区范围和标识检查通过。共 {len(parts)} 个分区，磁盘 GUID 为 {disk_id}。")
+        print("仅检查 GPT 元数据，未校验镜像 SHA-256、文件系统或启动能力。")
 
 
 def capture(size, sector, read):
@@ -245,16 +283,37 @@ def confirm(prompt, required):
         raise Error("操作已取消。")
 
 
-def authorized_target(device, path, label, size, description, ask):
+def covered_lbas(spans):
+    ranges = ", ".join(str(start) if end == start + 1 else f"{start}-{end-1}" for start, end in spans)
+    return f"写入范围（含首尾扇区）· LBA {ranges}"
+
+
+def check_target_sequence(device, sequence):
+    if sequence is None:
+        return
+    try:
+        actual = int((used.sysfs_device(os.fstat(device.fileno())) / "diskseq").read_text())
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise Error("无法核实目标磁盘的内核序号，已阻止写入。请刷新磁盘并重新选择。") from exc
+    if sequence < 1 or actual != sequence:
+        raise Error("目标盘的内核序号已改变，已阻止写入。请刷新磁盘并重新选择。")
+
+
+def authorized_target(device, path, label, size, description, ask, sequence=None):
+    check_target_sequence(device, sequence)
     ask(f"{description}\n{path} · {label} · {size:,} 字节", f"ERASE {path.name}")
     if path.stat().st_rdev != os.fstat(device.fileno()).st_rdev:
         raise Error("目标设备在确认后发生改变。")
+    check_target_sequence(device, sequence)
 
 
-def restore(source, target, ask, expected_mode):
+def restore(source, target, ask, expected_mode, sequence=None):
     with image_data(source, True) as state:
         file, root, size, sector, spans, digest, bound = state
         mode = root.findtext("Mode")
+        if expected_mode == "restore-auto":
+            expected_mode = {"gpt": "restore-gpt", "sectors": "restore-sectors"}.get(
+                mode, "restore-matched" if bound else "restore")
         allowed = {"restore": ("disk", "used"), "restore-sectors": ("sectors",),
                    "restore-gpt": ("gpt",), "restore-matched": ("disk", "used")}[expected_mode]
         if mode not in allowed or bool(bound) != (expected_mode == "restore-matched"):
@@ -270,7 +329,15 @@ def restore(source, target, ask, expected_mode):
                     raise Error("目标盘分区布局或 ID 与绑定指纹不一致。")
             description = {"gpt": "覆盖 GPT 主表、备份表和保护性 MBR，分区位置须与盘上数据对应。",
                            "sectors": "覆盖指定 LBA 范围。"}.get(mode, "完整覆盖目标盘。")
-            authorized_target(dest, path, label, target_size, description, ask)
+            if mode in ("sectors", "gpt"):
+                description += "\n" + covered_lbas(spans)
+            else:
+                description += f" 全盘 LBA 0-{target_size // target_sector - 1}。"
+                if mode == "used":
+                    description += " 未保存的区域将清零。"
+            if bound:
+                description += " 已核对目标盘标识和布局。"
+            authorized_target(dest, path, label, target_size, f"源镜像 {source}\n{description}", ask, sequence)
             if mode == "gpt":
                 read = packed_reader(file, sector, spans)
                 for first, stop in reversed(spans):
@@ -298,7 +365,7 @@ def restore(source, target, ask, expected_mode):
     print("还原及回读校验完成。")
 
 
-def clone(source, target, spec, ask):
+def clone(source, target, spec, ask, sequence=None):
     with used.source_device(source, None, False) as state:
         file, _, size, sector, _, _ = state
         if not stat.S_ISBLK(os.fstat(file.fileno()).st_mode):
@@ -307,8 +374,10 @@ def clone(source, target, spec, ask):
         with used.destination_device(target, os.fstat(file.fileno())) as (dest, pinned, path, length, block, label):
             if block != sector or spans[-1][1] * sector > length:
                 raise Error("目标扇区大小不匹配或范围越界。")
-            authorized_target(dest, path, label, length, "覆盖目标盘指定 LBA。", ask)
+            authorized_target(dest, path, label, length,
+                              f"源磁盘 {source}\n覆盖目标盘指定扇区。\n{covered_lbas(spans)}", ask, sequence)
             expected = used.hash_source("sectors", file, size, sector, spans, "")
+            check_target_sequence(dest, sequence)
             for first, stop in spans:
                 file.seek(first * sector)
                 dest.seek(first * sector)
@@ -529,10 +598,12 @@ def parser():
         ("backup", "备份整盘，默认仅已用块", "source output"),
         ("backup-sectors", "按 LBA 保存指定扇区", "source output ranges"),
         ("backup-gpt", "保存 GPT 主表、备份表与保护性 MBR", "source output"),
+        ("check-gpt", "只读检查磁盘或镜像的保护性 MBR、GPT 主备表及 CRC32", "source"),
         ("expand", "将已用块镜像展开为整盘镜像", "source output"),
         ("verify", "校验镜像", "source"),
         ("inspect", "查看镜像布局", "source"),
         ("restore", "还原完整或已用块整盘镜像", "source target"),
+        ("restore-auto", "校验清单并选择还原方式", "source target"),
         ("restore-sectors", "还原指定扇区", "source target"),
         ("restore-gpt", "还原 GPT 分区表", "source target"),
         ("clone-sectors", "直接克隆指定扇区", "source target ranges"),
@@ -553,10 +624,12 @@ def parser():
         for key in fields.split():
             kind = Path if key in ("source", "output", "target") else int if key == "lba" else str
             item.add_argument(key, type=kind)
-        if name in ("backup", "backup-sectors", "backup-gpt", "search", "sector"):
+        if name in ("backup", "backup-sectors", "backup-gpt", "check-gpt", "search", "sector"):
             item.add_argument("--sector-size", type=int, help="外部原始镜像的逻辑扇区大小")
         if name in ("backup", "search"):
             item.add_argument("--full", action="store_true")
+        if name.startswith("restore") or name == "clone-sectors":
+            item.add_argument("--target-diskseq", type=int, help="目标盘的内核序号，无法核对时拒绝写入")
         if name == "prepare-match":
             item.add_argument("--root-partition", type=int)
     return result
@@ -575,6 +648,8 @@ def execute(args, ask=confirm):
     elif command in ("backup-sectors", "backup-gpt"):
         backup_ranges(args.source, args.output, "gpt" if command == "backup-gpt" else "sectors",
                       getattr(args, "ranges", None), args.sector_size)
+    elif command == "check-gpt":
+        check_gpt(args.source, args.sector_size)
     elif command == "expand":
         require_img(args.output)
         used.expand(args.source, args.output)
@@ -587,9 +662,9 @@ def execute(args, ask=confirm):
             else:
                 print("镜像校验通过。")
     elif command.startswith("restore"):
-        restore(args.source, args.target, ask, command)
+        restore(args.source, args.target, ask, command, args.target_diskseq)
     elif command == "clone-sectors":
-        clone(args.source, args.target, args.ranges, ask)
+        clone(args.source, args.target, args.ranges, ask, args.target_diskseq)
     elif command == "match-profile":
         capture_plan(args.source, args.target)
     elif command == "prepare-match":
@@ -630,4 +705,5 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 

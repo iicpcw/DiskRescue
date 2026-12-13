@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -18,6 +18,22 @@ internal static class GptTables
     {
         long last = length / sector - 1;
         if (last < 5) throw new IOException("磁盘容量不足以容纳 GPT。");
+        CheckMbr(last, sector, read);
+        var primary = ReadHeader(1, last, sector, read);
+        var backup = ReadHeader(last, 1, sector, read);
+        CompareHeaders(primary, backup);
+        ValidateEntries(primary);
+        string ranges = "0-1," +
+            FormatRange(primary.TableLba, primary.TableLba + primary.TableSectors - 1) + "," +
+            FormatRange(backup.TableLba, backup.TableLba + backup.TableSectors - 1) + "," +
+            last.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var plan = Imaging.Plan(length, sector, ranges);
+        plan.Mode = "gpt";
+        return plan;
+    }
+
+    private static void CheckMbr(long last, int sector, ReadBlock read)
+    {
         var mbr = new byte[sector];
         read(0, mbr, sector);
         bool protective = false;
@@ -32,22 +48,51 @@ internal static class GptTables
         }
         if (!protective || mbr[510] != 0x55 || mbr[511] != 0xaa)
             throw new IOException("未读到有效的 GPT 保护性 MBR。");
+    }
 
-        var primary = ReadHeader(1, last, sector, read);
-        var backup = ReadHeader(last, 1, sector, read);
+    private static void CompareHeaders(Header primary, Header backup)
+    {
         if (primary.Id != backup.Id || primary.First != backup.First || primary.Last != backup.Last ||
             primary.Count != backup.Count || primary.EntrySize != backup.EntrySize ||
             !primary.Entries.Take(primary.Count * primary.EntrySize)
                 .SequenceEqual(backup.Entries.Take(backup.Count * backup.EntrySize)))
             throw new IOException("GPT 主表与备份表内容不一致。");
-        ValidateEntries(primary);
-        string ranges = "0-1," +
-            FormatRange(primary.TableLba, primary.TableLba + primary.TableSectors - 1) + "," +
-            FormatRange(backup.TableLba, backup.TableLba + backup.TableSectors - 1) + "," +
-            last.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var plan = Imaging.Plan(length, sector, ranges);
-        plan.Mode = "gpt";
-        return plan;
+    }
+
+    // Evaluate each copy independently so a damaged primary does not hide the backup status.
+    public static string Inspect(long length, int sector, ReadBlock read)
+    {
+        if (sector < 512 || sector > 65536 || (sector & (sector - 1)) != 0 ||
+            length % sector != 0 || length / sector < 6)
+            throw new IOException("磁盘容量或逻辑扇区大小不支持 GPT 检查。");
+        long last = length / sector - 1;
+        var lines = new List<string>();
+        bool passed = true;
+        Action<string, Action> check = (name, verify) => {
+            try { verify(); lines.Add(name + "  ·  通过"); }
+            catch (IOException ex)
+            {
+                passed = false;
+                lines.Add(name + "  ·  未通过  " + ex.Message);
+            }
+        };
+        check("保护性 MBR", () => CheckMbr(last, sector, read));
+        Func<long, long, Header> copy = (current, other) => {
+            var header = ReadHeader(current, other, sector, read);
+            ValidateEntries(header);
+            return header;
+        };
+        Header primary = null, backup = null;
+        check("主表（LBA 1）", () => primary = copy(1, last));
+        check("备份表（LBA " + last + "）", () => backup = copy(last, 1));
+        if (primary != null && backup != null)
+            check("主备表一致性", () => CompareHeaders(primary, backup));
+        else lines.Add("主备表一致性  ·  无法比较");
+        lines.Insert(0, passed ? "标准 GPT 元数据检查通过。" : "未能确认标准 GPT 完整。请先核对分区表类型并保留原盘。");
+        lines.Add("");
+        lines.Add("检查范围包括保护性 MBR、两份表头和条目数组的 CRC、分区边界及 GUID。未检查文件系统，未写入磁盘。");
+        if (!passed) lines.Add("MBR 磁盘和混合分区表也可能无法通过本检查，请勿据此直接重建分区表。");
+        return String.Join(Environment.NewLine, lines);
     }
 
     private static string FormatRange(long first, long last)
@@ -68,9 +113,12 @@ internal static class GptTables
             Id = GuidAt(bytes, 56), TableLba = BitConverter.ToInt64(bytes, 72),
             Count = BitConverter.ToInt32(bytes, 80), EntrySize = BitConverter.ToInt32(bytes, 84)
         };
-        if (System.Text.Encoding.ASCII.GetString(bytes, 0, 8) != "EFI PART" ||
-            BitConverter.ToUInt32(bytes, 8) != 0x00010000 || size < 92 || size > sector ||
-            crc != Matching.Crc(bytes, size) || BitConverter.ToInt64(bytes, 24) != current ||
+        if (System.Text.Encoding.ASCII.GetString(bytes, 0, 8) != "EFI PART")
+            throw new IOException("未找到 GPT 表头签名，LBA " + current + "。");
+        if (size >= 92 && size <= sector && crc != Matching.Crc(bytes, size))
+            throw new IOException("GPT 表头 CRC 校验失败，LBA " + current + "。");
+        if (BitConverter.ToUInt32(bytes, 8) != 0x00010000 || size < 92 || size > sector ||
+            BitConverter.ToInt64(bytes, 24) != current ||
             BitConverter.ToInt64(bytes, 32) != other || header.First < 3 || header.Last < header.First ||
             header.Last >= lastDisk - 1 || header.Id == Guid.Empty || header.Count <= 0 ||
             header.EntrySize < 128 || (header.EntrySize & (header.EntrySize - 1)) != 0 ||

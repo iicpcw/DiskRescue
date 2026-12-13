@@ -1,6 +1,7 @@
 """Tk interface for the installed Linux commands."""
 
 import os
+import xml.etree.ElementTree as ET
 from pathlib import Path
 import queue
 import shutil
@@ -16,6 +17,150 @@ from diskrescue_linux import inventory, ranges, Error
 def size_text(value):
     value = int(value or 0)
     return readable(value)
+
+
+def disk_key(row):
+    return tuple(row.get(key) for key in ("path", "size", "log-sec", "model", "serial", "wwn", "diskseq"))
+
+
+def target_issue(row, source, sector, minimum, exact):
+    if row.get("type") != "disk":
+        return "只允许选择物理磁盘"
+    if source and row.get("path") == source.get("path"):
+        return "这是源盘"
+    if str(row.get("ro")).lower() not in ("false", "0"):
+        return "只读或状态未知"
+    pending = [row]
+    while pending:
+        item = pending.pop()
+        if item.get("mountpoint"):
+            return "已挂载或正在使用"
+        if item is not row and item["type"] != "part":
+            return "存在关联设备"
+        pending.extend(item.get("children", []))
+    if sector is None:
+        return ""
+    if int(row.get("log-sec") or 0) != sector:
+        return "逻辑扇区大小不同"
+    size = int(row.get("size") or 0)
+    if size < minimum or (exact and size != minimum):
+        return "容量不符"
+    return ""
+
+
+def coverage(parts, spans, sector):
+    hits, missing = [], 0
+    for part in parts:
+        if part.get("start") is None:
+            missing += 1
+            continue
+        start = int(part["start"]) * 512
+        end = start + int(part["size"])
+        count = sum(max(0, min(end, b * sector) - max(start, a * sector)) for a, b in spans)
+        if count:
+            hits.append(part["path"] + ("（全部）" if count == end - start else "（部分）"))
+    result = "、".join(hits) if hits else "未命中已知分区"
+    if missing:
+        result += f" · {missing} 个分区位置未知"
+    return result
+
+
+def pick_target(parent, source_name, source, mode, sector, length, spans):
+    exact = mode != "sectors"
+    minimum = length if exact else spans[-1][1] * sector
+    rows = [d for d in inventory() if d.get("type") == "disk"]
+    if not rows:
+        messagebox.showinfo("选择写入目标", "未发现物理磁盘。请连接目标盘后重试。")
+        return
+    dialog = tk.Toplevel(parent)
+    dialog.title("确认写入范围 · 选择目标磁盘")
+    dialog.transient(parent)
+    dialog.geometry("890x520")
+    dialog.minsize(710, 430)
+    frame = ttk.Frame(dialog, padding=16)
+    frame.pack(fill="both", expand=True)
+    meaning = {"gpt": "仅覆盖 GPT 主备表和保护性 MBR，原有分区可能无法访问。",
+               "sectors": "按源盘原始扇区位置覆盖，范围外的数据保持不变。"}
+    ttk.Label(frame, text="来源  " + source_name, wraplength=670).pack(anchor="w")
+    meaning["private"] = "清单需要管理员权限。可能覆盖整盘，请在终端核对范围后再确认。"
+    ttk.Label(frame, text=meaning.get(mode, "覆盖整个目标盘，包括全部分区和文件。"),
+              foreground="#a53916").pack(anchor="w", pady=5)
+    ttk.Label(frame, text="终端将校验容量、扇区和镜像摘要。" if sector is None else f"目标容量{'必须等于' if exact else '至少为'} {minimum:,} 字节 · 逻辑扇区 {sector} 字节").pack(anchor="w")
+    grid = ttk.Treeview(frame, show="headings", selectmode="browse", height=6,
+                        columns=("path", "model", "serial", "size", "sector", "status"))
+    for key, label, width in zip(grid["columns"], ("设备", "型号", "序列号", "容量", "扇区", "状态"),
+                                 (110, 145, 160, 95, 60, 150)):
+        grid.heading(key, text=label)
+        grid.column(key, width=width)
+    grid.tag_configure("blocked", foreground="#737880")
+    issues = []
+    for i, row in enumerate(rows):
+        issue = target_issue(row, source, sector, minimum, exact)
+        issues.append(issue)
+        grid.insert("", "end", iid=str(i), values=(row["path"], row.get("model") or "未知",
+                    row.get("serial") or "未知", size_text(row.get("size")), row.get("log-sec") or "—",
+                    issue or "可选择"), tags=("blocked",) if issue else ())
+    bar = ttk.Frame(frame)
+    bar.pack(side="bottom", fill="x", pady=(8, 0))
+    detail = tk.Text(frame, height=6, wrap="word", padx=8, pady=5)
+    detail.pack(side="bottom", fill="x")
+    scroll = ttk.Scrollbar(frame, command=grid.yview)
+    scroll.pack(side="right", fill="y")
+    grid.configure(yscrollcommand=scroll.set)
+    grid.pack(fill="both", expand=True, pady=8)
+    result = []
+
+    def selected():
+        return int(grid.selection()[0]) if grid.selection() else None
+
+    def preview(event=None):
+        i = selected()
+        proceed.configure(state="disabled")
+        text = "请单击目标盘。没有预选任何磁盘。"
+        if i is not None:
+            disk = rows[i]
+            text = f"目标  {disk['path']} · {disk.get('model') or '未知型号'} · 序列号 {disk.get('serial') or '未知'}"
+            if issues[i]:
+                text += "\n不可选择 · " + issues[i]
+            else:
+                proceed.configure(state="normal")
+                if mode == "sectors":
+                    parts = [x for x in disk.get("children", []) if x["type"] == "part"]
+                    text += "\n涉及目标分区  " + coverage(parts, spans, sector)
+                if mode in ("gpt", "sectors"):
+                    text += "\n写入 LBA（含首尾）  " + ", ".join(f"{a}–{b-1}" for a,b in spans)
+        detail.configure(state="normal")
+        detail.delete("1.0", "end")
+        detail.insert("end", text)
+        detail.configure(state="disabled")
+
+    def accept():
+        i = selected()
+        if i is None or issues[i]:
+            return
+        result.append(rows[i])
+        dialog.destroy()
+
+    proceed = ttk.Button(bar, text="下一步：在终端确认", command=accept)
+    proceed.pack(side="right")
+    ttk.Button(bar, text="取消", command=dialog.destroy).pack(side="right", padx=6)
+    ttk.Label(bar, text="此处不会写盘。终端会再次核对目标。").pack(side="left")
+    grid.bind("<<TreeviewSelect>>", preview)
+    dialog.bind("<Escape>", lambda event: dialog.destroy())
+    preview()
+    dialog.wait_visibility()
+    dialog.grab_set()
+    dialog.wait_window()
+    if not result:
+        return
+    current = {d["path"]: d for d in inventory()}
+    target = result[0]
+    now = current.get(target["path"], {})
+    if (disk_key(now) != disk_key(target) or target_issue(now, source, sector, minimum, exact)
+            or now.get("children") != target.get("children")
+            or (source and current.get(source["path"]) != source)):
+        raise Error("磁盘或分区在选择期间发生变化，请刷新磁盘后重试。")
+    return target
 
 
 def inspect_layout(disk):
@@ -109,10 +254,10 @@ class Window:
         horizontal.grid(row=3, column=0, sticky="ew")
         self.table.bind("<Button-3>", self.context_menu)
         self.table.bind("<Control-c>", lambda event: self.copy_part())
-        self.table.bind("<Return>", lambda event: self.open_volume())
+        self.table.bind("<Return>", lambda event: self.action("open"))
         self.table.tag_configure("odd", background="#f0f6fa")
         self.table.bind("<<TreeviewSelect>>", lambda event: self.choose_part())
-        self.table.bind("<Double-1>", lambda event: self.open_volume() if self.table.identify_row(event.y) else None)
+        self.table.bind("<Double-1>", lambda event: self.action("open") if self.table.identify_row(event.y) else None)
         actions = ttk.Frame(root, padding=(0, 8))
         actions.grid(row=2, column=1, sticky="ew")
         groups = (
@@ -127,6 +272,7 @@ class Window:
                            ("在磁盘中搜索分区", "search"), ("在镜像中搜索分区", "image-search"),
                            ("查看磁盘扇区", "sector"), ("查看镜像扇区", "image-sector"),
                            ("磁盘读取测试", "surface"), ("只读检查文件系统", "check"),
+                           ("检查磁盘 GPT 主备表", "check-gpt"), ("检查镜像 GPT 主备表", "image-gpt"),
                            ("导出磁盘报告", "report"))),
         )
         for label, entries in groups:
@@ -153,18 +299,22 @@ class Window:
         root.protocol("WM_DELETE_WINDOW", self.close)
 
     def refresh(self):
-        selected = self.disk.get("path")
+        first_scan = not hasattr(self, "rows")
+        selected = disk_key(self.disk)
         try:
             self.rows = [row for row in inventory() if row["type"] in ("disk", "loop") and row.get("size")]
         except (Error, OSError, ValueError) as error:
+            self.rows = []
             messagebox.showerror("无法读取磁盘", str(error))
-            return
         self.disks.delete(0, "end")
         for row in self.rows:
             self.disks.insert("end", f"{row['path']}  {size_text(row.get('size'))}")
         if self.rows:
-            index = next((i for i, row in enumerate(self.rows) if row["path"] == selected), 0)
-            self.disks.selection_set(index)
+            index = next((i for i, row in enumerate(self.rows) if disk_key(row) == selected), 0 if first_scan else None)
+            if index is not None:
+                self.disks.selection_set(index)
+            elif self.disk:
+                self.append("原磁盘已断开或身份发生变化，请重新选择。\n")
         self.choose_disk()
 
     def choose_disk(self):
@@ -305,7 +455,7 @@ class Window:
 
     def open_volume(self):
         mount = (self.part or self.disk).get("mountpoint")
-        if not mount or not Path(mount).is_dir():
+        if not mount or not os.path.isabs(mount) or not Path(mount).is_dir():
             messagebox.showinfo("打开分区", "请选择已挂载的分区。")
         else:
             self.external(["xdg-open", mount])
@@ -324,7 +474,7 @@ class Window:
             return None
         window = tk.Toplevel(self.root)
         window.title("选择分区或指定扇区")
-        window.geometry("655x410")
+        window.geometry("735x500")
         window.transient(self.root)
         window.columnconfigure(0, weight=1)
         window.rowconfigure(1, weight=1)
@@ -332,6 +482,9 @@ class Window:
                   padding=10).grid(row=0, column=0, sticky="w")
         entries = tk.Listbox(window, selectmode="multiple", exportselection=False)
         entries.grid(row=1, column=0, sticky="nsew", padx=10)
+        scroll = ttk.Scrollbar(window, command=entries.yview)
+        entries.configure(yscrollcommand=scroll.set)
+        scroll.grid(row=1, column=1, sticky="ns")
         allow = []
         for part in self.parts:
             extent = self.extent(part)
@@ -339,7 +492,7 @@ class Window:
                 allow.append((extent, part))
         for index, ((first, last), part) in enumerate(allow):
             name = part.get("label") or ""
-            entries.insert("end", f"{part['path']}  {name}  ·  LBA {first}–{last}")
+            entries.insert("end", f"{part['path']}  {name}  ·  {part.get('fstype') or '未知'}  ·  {size_text(part.get('size'))}  ·  LBA {first}–{last}")
             if part is self.part:
                 entries.selection_set(index)
         extra = tk.StringVar()
@@ -348,7 +501,14 @@ class Window:
         ttk.Label(footer, text="额外扇区（可选），例如 0,34-40").pack(anchor="w")
         ttk.Entry(footer, textvariable=extra).pack(fill="x")
         notice = tk.StringVar()
-        ttk.Label(footer, textvariable=notice, wraplength=620).pack(fill="x", pady=(6, 6))
+        summary = tk.Text(footer, height=4, wrap="word")
+        summary.pack(fill="x", pady=6)
+        def update_summary(*args):
+            summary.configure(state="normal")
+            summary.delete("1.0", "end")
+            summary.insert("end", notice.get())
+            summary.configure(state="disabled")
+        notice.trace_add("write", update_summary)
         result = []
 
         def current():
@@ -364,7 +524,7 @@ class Window:
                 notice.set(str(error))
                 return None
             count = sum(stop-first for first, stop in spans)
-            notice.set(f"已选 {len(entries.curselection())} 个分区 · 合并后 {len(spans)} 个范围 · {count:,} 个扇区 · {size_text(count*sector)}")
+            notice.set(f"已选 {len(entries.curselection())} 个分区 · 合并后 {len(spans)} 个范围 · {count:,} 个扇区 · {size_text(count*sector)}\n涉及源分区  " + coverage(self.parts, spans, sector))
             return ",".join(f"{first}-{stop-1}" for first, stop in spans)
 
         def use():
@@ -384,6 +544,21 @@ class Window:
         return result[0] if result else None
 
     def action(self, command):
+        try:
+            return self.dispatch(command)
+        except (OSError, ValueError, ET.ParseError, Error) as error:
+            messagebox.showerror("未启动操作", str(error))
+
+    def dispatch(self, command):
+        if self.process is not None:
+            return messagebox.showinfo("操作进行中", "请等待当前任务完成或停止读取。")
+        if command not in ("report", "restore-auto", "restore-gpt", "image-gpt", "image-search",
+                           "image-sector", "inspect", "expand", "verify", "prepare-match"):
+            if not self.disk:
+                return messagebox.showinfo("请先选盘", "请在左侧选择一块磁盘。")
+            if not any(d == self.disk for d in inventory()):
+                self.refresh()
+                raise Error("设备或挂载状态已变化，已刷新列表。请重新核对磁盘和分区。")
         if command == "usage":
             mount = (self.part or self.disk).get("mountpoint")
             if not mount or not os.path.isabs(mount) or not Path(mount).is_dir():
@@ -394,27 +569,50 @@ class Window:
         disk = self.disk.get("path")
         part = self.part.get("path")
         path = disk
-        if command in ("image-search", "image-sector", "restore-auto", "restore-gpt", "match-profile",
+        private = False
+        if command in ("image-search", "image-sector", "image-gpt", "restore-auto", "restore-gpt", "match-profile",
                        "prepare-match", "expand", "verify", "inspect"):
             path = filedialog.askopenfilename(filetypes=[("DiskRescue IMG", "*.img"), ("全部文件", "*")])
             if not path:
                 return
+            private = not os.access(path, os.R_OK) or (os.path.exists(path + ".xml") and
+                                                      not os.access(path + ".xml", os.R_OK))
         if command == "report":
             path = filedialog.asksaveasfilename(defaultextension=".html")
         if command in ("check", "browse", "recover"):
             path = part or disk
         if not path:
+            if command != "report":
+                messagebox.showinfo("未选择磁盘", "请先选择一块磁盘。")
             return
-        if command == "restore-auto":
-            try:
-                from diskrescue_used import require_manifest
-                root, _, _, _, _, bound = require_manifest(Path(path))
-                command = {"sectors": "restore-sectors", "gpt": "restore-gpt"}.get(
-                    root.findtext("Mode"), "restore-matched" if bound else "restore")
-            except (OSError, ValueError, Error) as error:
-                messagebox.showerror("无法读取清单", str(error))
-                return
         flags = []
+        if command.startswith("restore"):
+            from diskrescue_used import require_manifest
+            try:
+                root, length, sector, spans, _, bound = require_manifest(Path(path))
+                mode = root.findtext("Mode")
+                if command == "restore-gpt" and mode != "gpt":
+                    raise Error("此处只能还原 GPT 分区表镜像。")
+                if command == "restore-auto":
+                    command = {"sectors": "restore-sectors", "gpt": "restore-gpt"}.get(
+                        mode, "restore-matched" if bound else "restore")
+            except PermissionError:
+                mode, sector, length, spans = "private", None, 0, []
+            chosen = pick_target(self.root, path, None, mode, sector, length, spans)
+            if not chosen:
+                return
+            disk = chosen["path"]
+            if chosen.get("diskseq") is not None:
+                flags.extend(["--target-diskseq", str(chosen["diskseq"])])
+        if command == "image-gpt":
+            command = "check-gpt"
+            if not os.path.exists(path + ".xml"):
+                sector = simpledialog.askinteger("外部原始镜像", "请输入原磁盘逻辑扇区大小（512 或 4096 字节）")
+                if sector is None:
+                    return
+                if sector not in (512, 4096):
+                    raise Error("仅支持 512 或 4096 字节逻辑扇区。")
+                flags = ["--sector-size", str(sector)]
         if command in ("backup-full", "image-search", "image-sector"):
             command, flags = {"backup-full": ("backup", ["--full"]),
                               "image-search": ("search", []), "image-sector": ("sector", [])}[command]
@@ -428,15 +626,20 @@ class Window:
             if not disk:
                 return
             args.append(disk)
-        if command == "clone-sectors":
-            target = simpledialog.askstring("目标盘", "输入另一块未挂载磁盘的设备路径")
-            if not target:
-                return
-            args.append(target)
         if command in ("backup-sectors", "clone-sectors"):
             value = self.select_ranges()
             if not value:
                 return
+            if command == "clone-sectors":
+                sector = int(self.disk["log-sec"])
+                length = int(self.disk["size"])
+                spans = ranges(value, length // sector)
+                target = pick_target(self.root, disk, self.disk, "sectors", sector, length, spans)
+                if not target:
+                    return
+                args.append(target["path"])
+                if target.get("diskseq") is not None:
+                    flags.extend(["--target-diskseq", str(target["diskseq"])])
             args.append(value)
         if command == "sector":
             value = simpledialog.askinteger("查看扇区", "起始 LBA", minvalue=0, initialvalue=0)
@@ -451,9 +654,9 @@ class Window:
                 return
             args.append(directory)
         app = ["/usr/bin/diskrescue", *args, *flags]
-        needs_root = command in ("prepare-match", "match-profile", "backup", "backup-sectors", "backup-gpt",
+        needs_root = private or command in ("prepare-match", "match-profile", "backup", "backup-sectors", "backup-gpt",
                                  "surface", "check", "browse", "partitions", "recover", "clone-sectors") or (
-                                     command in ("search", "sector") and path.startswith("/dev/")) or command.startswith("restore")
+                                     command in ("search", "sector", "check-gpt") and path.startswith("/dev/")) or command.startswith("restore")
         interactive = command.startswith("restore") or command in ("clone-sectors", "recover", "partitions")
         if interactive or (needs_root and os.geteuid() != 0):
             terminal = shutil.which("x-terminal-emulator")
@@ -462,6 +665,7 @@ class Window:
                 return
             # Keep the terminal open so confirmation and diagnostic output remain visible.
             script = '"$@"; result=$?; printf "\n退出码 %s。按回车关闭窗口。" "$result"; read -r pause'
+            self.append("已请求在独立终端执行。请在终端核对设备和操作结果。\n")
             self.external([terminal, "-e", "/bin/sh", "-c", script, "diskrescue",
                            *(["sudo"] if os.geteuid() != 0 else []), *app])
         else:
@@ -484,7 +688,7 @@ class Window:
             messagebox.showerror("无法启动", str(error))
             return
         # Only read-only commands can be stopped from the main window.
-        if command[1] in ("verify", "inspect", "sector", "search", "surface", "check", "browse"):
+        if command[1] in ("check-gpt", "verify", "inspect", "sector", "search", "surface", "check", "browse"):
             self.stop.configure(state="normal")
         process = self.process
 

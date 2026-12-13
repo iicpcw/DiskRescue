@@ -9,7 +9,7 @@ from pathlib import Path
 import tarfile
 
 
-VERSION = "0.5.2~preview1"
+VERSION = "0.6.0~preview1"
 HERE = Path(__file__).resolve().parent
 CONTROL = f"""Package: diskrescue
 Version: {VERSION}

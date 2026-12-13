@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -199,7 +199,7 @@ internal sealed class ChoiceDialog : Form
         Controls.Add(layout);
         var message = new Label
         {
-            Text = description, AutoSize = true, MaximumSize = new Size(500, 0),
+            Text = description, UseMnemonic = false, AutoSize = true, MaximumSize = new Size(500, 0),
             Margin = new Padding(4, 5, 4, 10)
         };
         layout.Controls.Add(message, 0, 0);
@@ -241,6 +241,12 @@ internal sealed class ChoiceDialog : Form
     public TextBox Field(string label, string value)
     {
         return Add(label, new TextBox { Text = value });
+    }
+
+    public void ReadOnlyDetails(string title, string value)
+    {
+        Add(title, new TextBox { Text = value, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+            Height = 90, BackColor = Color.White, TabStop = false, MaxLength = 0 });
     }
 
     public CheckBox Toggle(string title)

@@ -48,6 +48,7 @@ internal sealed class RescueWindow : Form
     private readonly bool preview;
     private DesktopDisk[] inventory = new DesktopDisk[0];
     private bool busy;
+    private bool inventoryLoaded;
     private CancellationTokenSource recoveryStop;
     private string resultsFolder;
 
@@ -293,7 +294,8 @@ internal sealed class RescueWindow : Form
             backup.Text = disk.Offline && !disk.Protected ? "备份所选分区…" : "预览备份范围…";
             create.Visible = part == null;
             create.Enabled = createButton.Enabled;
-            resize.Enabled = edit.Enabled = resizeButton.Enabled;
+            resize.Enabled = resizeButton.Enabled;
+            edit.Enabled = DesktopStorage.CanEditVolume(disk, part);
         };
         partitions.MouseDown += delegate(object sender, MouseEventArgs args)
         {
@@ -421,12 +423,20 @@ internal sealed class RescueWindow : Form
 
     private void SetInventory(DesktopDisk[] current, int selected)
     {
+        var previous = disks.SelectedItem as DesktopDisk;
+        bool firstLoad = !inventoryLoaded && selected < 0;
+        inventoryLoaded = true;
         inventory = current ?? new DesktopDisk[0];
         disks.Items.Clear();
         disks.Items.AddRange(inventory);
-        if (inventory.Length == 0) { ShowDisk(); return; }
-        int index = Array.FindIndex(inventory, disk => disk.Number == selected);
-        disks.SelectedIndex = index < 0 ? 0 : index;
+        int index = firstLoad && inventory.Length != 0 ? 0 : Array.FindIndex(inventory, disk =>
+            disk.Number == selected && (previous == null || DesktopStorage.SameDevice(previous, disk)));
+        disks.SelectedIndex = index;
+        if (index < 0)
+        {
+            ShowDisk();
+            if (previous != null) Append("原磁盘已断开或身份发生变化。请重新选择磁盘。");
+        }
         disks.Invalidate();
     }
 
@@ -621,6 +631,7 @@ internal sealed class RescueWindow : Form
     private void Restore()
     {
         DesktopDisk disk = ActiveDisk();
+        RequireOffline(disk);
         string path = ChooseImage(false);
         if (path == null) return;
         RequireDifferentImageDisk(path, disk);
@@ -642,8 +653,7 @@ internal sealed class RescueWindow : Form
             if (form.ShowDialog(this) != DialogResult.OK) return;
             RestoreChoice selected = choices[method.SelectedIndex];
             string command = selected.Verb;
-            if (command != "restore-match") RequireOffline(disk);
-            Backend(new[] { command, path, DiskNumber(disk) }, disk);
+            Backend(new[] { command, path, DiskNumber(disk) }, disk, command == "restore-match" ? disk : null);
         }
     }
 
@@ -666,11 +676,29 @@ internal sealed class RescueWindow : Form
         menu.Items.Add(new ToolStripSeparator());
         bool offline = source.Offline && !source.Protected;
         if (!offline) add("以下操作需要非系统盘处于脱机状态", null, false);
+        add("检查 GPT 主备表（只读）…", () => CheckGpt(source), offline);
         add("搜索可能丢失的分区…", () => ReadDisk(source, 0), offline);
         add("磁盘读取测试…", () => ReadDisk(source, 1), offline);
         add("查看扇区（只读）…", () => ReadDisk(source, 2), offline);
         menu.Closed += delegate { BeginInvoke(new Action(menu.Dispose)); };
         menu.Show(toolsButton, new Point(0, toolsButton.Height));
+    }
+
+    private void CheckGpt(DesktopDisk source)
+    {
+        RequireOffline(source);
+        Run("检查 GPT 主备表", async delegate
+        {
+            string report = await Task.Run(() => {
+                using (var disk = new PhysicalDisk(source.Number, false, false))
+                {
+                    DesktopStorage.CheckBackupSource(source, disk);
+                    return GptTables.Inspect(disk.Length, disk.Sector, disk.Read);
+                }
+            });
+            Append(source.Key + "  ·  " + report.Split('\n')[0].Trim());
+            LayoutCheck.ShowReport(this, "检查 GPT 主备表 · 只读", Describe(source) + "\r\n\r\n" + report);
+        });
     }
 
     private void ReadDisk(DesktopDisk source, int selection)
@@ -992,17 +1020,12 @@ internal sealed class RescueWindow : Form
                     try
                     {
                         Console.SetOut(writer);
-                        Program.Run(args, (current, whole) =>
+                        Program.Run(args, (current, plan) =>
                         {
-                            if (expected == null || expected.Number != current.Number || expected.Size != current.Length ||
-                                expected.Sector != current.Sector ||
-                                (!String.IsNullOrWhiteSpace(expected.Serial) &&
-                                !String.Equals(expected.Serial, current.Serial, StringComparison.OrdinalIgnoreCase)))
-                                throw new IOException("实际目标盘与选定目标盘不一致，请刷新。");
-                            bool gpt = args[0] == "restore-gpt";
-                            if (gpt) DesktopStorage.CheckBackupSource(expected, current);
-                            bool approved = (bool)Invoke(new Func<bool>(() => ConfirmRawWrite(current, whole, gpt)));
+                            DesktopStorage.CheckBackupSource(expected, current, true);
+                            bool approved = (bool)Invoke(new Func<bool>(() => ConfirmRawWrite(current, plan)));
                             if (!approved) throw new OperationCanceledException("已取消写盘。");
+                            DesktopStorage.CheckBackupSource(expected, current, true);
                         }, source == null ? (Action<PhysicalDisk>)null :
                             current => DesktopStorage.CheckBackupSource(source, current), selection);
                     }
@@ -1013,12 +1036,14 @@ internal sealed class RescueWindow : Form
         });
     }
 
-    private bool ConfirmRawWrite(PhysicalDisk target, bool whole, bool gpt)
+    private bool ConfirmRawWrite(PhysicalDisk target, DiskImage plan)
     {
         using (var form = new ChoiceDialog("确认写入目标盘", target.Label + "\n" +
-            (whole ? "此操作会覆盖整块目标磁盘。" : gpt ?
-                "此操作会覆盖 GPT 主表、备份表及保护性 MBR。分区位置必须与盘上数据一致。" : "此操作会覆盖选定扇区。")))
+            (plan.WholeDisk ? "此操作会覆盖整块目标磁盘。" : plan.Mode == "gpt" ?
+                "此操作会覆盖 GPT 主表、备份表及保护性 MBR。分区位置必须与盘上数据一致。" : "此操作会覆盖以下扇区。"), "确认覆盖"))
         {
+            form.ReadOnlyDetails("目标写入范围", Program.WriteCoverage(plan));
+            if (plan.Mode == "used") form.Note("已用块镜像还原时，未保存的区域也会清零。");
             string expected = "ERASE " + target.Number.ToString(CultureInfo.InvariantCulture);
             TextBox text = form.Field("输入 " + expected, "");
             return form.ShowDialog(this) == DialogResult.OK && text.Text == expected;

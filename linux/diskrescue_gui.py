@@ -9,12 +9,57 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from threading import Thread
 
+from space_usage import show_usage, readable
 from diskrescue_linux import inventory, ranges, Error
 
 
 def size_text(value):
     value = int(value or 0)
-    return f"{value / 2**30:.1f} GiB" if value >= 2**30 else f"{value / 2**20:.1f} MiB"
+    return readable(value)
+
+
+def inspect_layout(disk):
+    size = int(disk.get("size") or 0)
+    sector = int(disk.get("log-sec") or 0)
+    style = (disk.get("pttype") or "未知").upper()
+    parts = [item for item in disk.get("children", []) if item["type"] == "part"]
+    issues, active, ids = [], [], {}
+    if not parts:
+        issues.append("未发现可检查的分区。")
+    if not size or not sector:
+        issues.append("无法确定磁盘容量或逻辑扇区大小。")
+    for part in sorted(parts, key=lambda item: int(item.get("start") or 0)):
+        name = part["path"]
+        ident = (part.get("partuuid") or "").lower()
+        if style == "GPT" and (not ident or ident == "00000000-0000-0000-0000-000000000000"):
+            issues.append(f"{name} 缺少有效的分区 GUID。")
+        elif ident:
+            if ident in ids:
+                issues.append(f"{name} 与 {ids[ident]} 的分区标识相同。")
+            ids[ident] = name
+        if part.get("start") is None:
+            issues.append(f"{name} 缺少起始位置，无法核对范围。")
+            continue
+        start = int(part["start"]) * 512
+        length = int(part.get("size") or 0)
+        if start < 0 or length <= 0 or (size and start + length > size):
+            issues.append(f"{name} 的范围无效或超出磁盘容量。")
+            continue
+        if start == 0:
+            issues.append(f"{name} 从磁盘首扇区开始，请核对分区表。")
+        if sector and (start % sector or length % sector):
+            issues.append(f"{name} 的起点或长度不是逻辑扇区的整数倍。")
+        if start % 4096:
+            issues.append(f"{name} 起始位置未按 4 KiB 对齐，偏移 {start:,} 字节。")
+        active = [(other, end) for other, end in active if end > start]
+        for other, end in active:
+            issues.append(f"{name} 与 {other} 的范围重叠。")
+        active.append((name, start + length))
+    return "\n".join([f"{disk['path']}  ·  {style}  ·  {len(parts)} 个分区", "",
+                      f"有 {len(issues)} 项需要核对" if issues else "已读取的分区布局未发现异常。",
+                      *("• " + item for item in issues), "",
+                      "仅检查系统报告的范围、扇区对齐和可用分区标识。MBR 扩展分区与逻辑分区可能正常重叠。",
+                      "本次未读取原始分区表、验证 GPT 校验和或检查文件系统。"])
 
 
 class Window:
@@ -33,7 +78,10 @@ class Window:
         bar = ttk.Frame(root, padding=(14, 10))
         bar.grid(row=0, column=0, columnspan=2, sticky="ew")
         ttk.Label(bar, text="DiskRescue", font=("sans-serif", 16, "bold")).pack(side="left")
-        ttk.Button(bar, text="刷新磁盘", command=self.refresh).pack(side="right")
+        ttk.Button(bar, text="刷新磁盘  F5", command=self.refresh).pack(side="right")
+        ttk.Button(bar, text="检查分区布局  F12", command=self.check_layout).pack(side="right", padx=8)
+        root.bind("<F5>", lambda event: self.refresh())
+        root.bind("<F12>", lambda event: self.check_layout())
         self.disks = tk.Listbox(root, width=24, exportselection=False)
         self.disks.grid(row=1, column=0, rowspan=3, sticky="nsew", padx=12, pady=(0, 12))
         self.disks.bind("<<ListboxSelect>>", lambda event: self.choose_disk())
@@ -46,30 +94,37 @@ class Window:
         self.map = tk.Canvas(main, height=48, highlightthickness=0, background="#edf4f6")
         self.map.grid(row=1, column=0, sticky="ew", pady=(6, 6))
         self.map.bind("<Configure>", lambda event: self.draw_map())
-        columns = ("path", "label", "fstype", "size", "start", "end", "mountpoint")
+        columns = ("path", "label", "fstype", "size", "start", "end", "aligned", "mountpoint")
         self.table = ttk.Treeview(main, columns=columns, show="headings", selectmode="browse", height=6)
-        for name, heading, width in zip(columns, ("分区", "卷标", "文件系统", "容量", "起始 LBA", "结束 LBA", "挂载点"),
-                                        (112, 80, 75, 82, 83, 83, 130)):
+        for name, heading, width in zip(columns, ("分区", "卷标", "文件系统", "容量", "起始 LBA", "结束 LBA", "4K 对齐", "挂载点"),
+                                        (116, 80, 78, 90, 100, 100, 76, 116)):
             self.table.heading(name, text=heading)
-            self.table.column(name, width=width)
+            self.table.column(name, width=width, minwidth=width, anchor="e" if name in ("size", "start", "end") else "w")
         self.table.grid(row=2, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(main, orient="vertical", command=self.table.yview)
         self.table.configure(yscrollcommand=scroll.set)
         scroll.grid(row=2, column=1, sticky="ns")
+        horizontal = ttk.Scrollbar(main, orient="horizontal", command=self.table.xview)
+        self.table.configure(xscrollcommand=horizontal.set)
+        horizontal.grid(row=3, column=0, sticky="ew")
+        self.table.bind("<Button-3>", self.context_menu)
+        self.table.bind("<Control-c>", lambda event: self.copy_part())
+        self.table.bind("<Return>", lambda event: self.open_volume())
+        self.table.tag_configure("odd", background="#f0f6fa")
         self.table.bind("<<TreeviewSelect>>", lambda event: self.choose_part())
         self.table.bind("<Double-1>", lambda event: self.open_volume() if self.table.identify_row(event.y) else None)
         actions = ttk.Frame(root, padding=(0, 8))
         actions.grid(row=2, column=1, sticky="ew")
         groups = (
             ("备份 / 还原", (("备份整盘（已用块）", "backup"), ("备份整盘（完整）", "backup-full"),
-                           ("备份指定扇区", "backup-sectors"), ("还原镜像", "restore-auto"),
-                           ("克隆指定扇区", "clone-sectors"), ("采集匹配目标 ID", "match-profile"),
+                           ("选择分区或扇区备份", "backup-sectors"), ("还原镜像", "restore-auto"),
+                           ("克隆指定扇区", "clone-sectors"), ("读取目标盘标识", "match-profile"),
                            ("制作匹配镜像", "prepare-match"), ("展开已用块镜像", "expand"))),
             ("分区 / 恢复", (("管理分区（GParted）", "partitions"), ("备份 GPT", "backup-gpt"),
                            ("恢复 GPT", "restore-gpt"), ("打开已挂载分区", "open"),
                            ("浏览未挂载 ext 目录", "browse"), ("恢复文件（PhotoRec）", "recover"))),
-            ("查看 / 检查", (("检查镜像", "verify"), ("查看镜像清单", "inspect"),
-                           ("查找磁盘分区候选", "search"), ("查找镜像分区候选", "image-search"),
+            ("查看 / 检查", (("分析空间占用", "usage"), ("校验镜像完整性", "verify"), ("查看镜像清单", "inspect"),
+                           ("在磁盘中搜索分区", "search"), ("在镜像中搜索分区", "image-search"),
                            ("查看磁盘扇区", "sector"), ("查看镜像扇区", "image-sector"),
                            ("磁盘读取测试", "surface"), ("只读检查文件系统", "check"),
                            ("导出磁盘报告", "report"))),
@@ -92,6 +147,7 @@ class Window:
         scroll = ttk.Scrollbar(logs, orient="vertical", command=self.log.yview)
         self.log.configure(yscrollcommand=scroll.set)
         scroll.grid(row=0, column=1, sticky="ns")
+        self.append("选择磁盘后，单击分区图或表格查看详情。右键打开常用工具，双击浏览已挂载分区。\n")
         self.refresh()
         root.after(100, self.poll)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -119,10 +175,75 @@ class Window:
         self.table.delete(*self.table.get_children())
         for index, row in enumerate(self.parts):
             extent = self.extent(row)
-            self.table.insert("", "end", iid=str(index), values=(
+            self.table.insert("", "end", iid=str(index), tags=("odd",) if index % 2 else (), values=(
                 row["path"], row.get("label") or "", row.get("fstype") or "",
-                size_text(row.get("size")), *(extent or ("—", "—")), row.get("mountpoint") or ""))
+                size_text(row.get("size")), *(extent or ("—", "—")),
+                self.alignment(row), row.get("mountpoint") or ""))
         self.choose_part()
+
+    def alignment(self, row):
+        if self.extent(row) is None or int(row["start"]) < 0:
+            return "未知"
+        return "已对齐" if int(row["start"]) * 512 % 4096 == 0 else "未对齐"
+
+    def check_layout(self):
+        if not self.disk:
+            return messagebox.showinfo("检查分区布局", "请先选择一块磁盘。")
+        report = inspect_layout(self.disk)
+        window = tk.Toplevel(self.root)
+        window.title("检查分区布局 · 只读")
+        window.geometry("670x380")
+        window.transient(self.root)
+        bar = ttk.Frame(window, padding=10)
+        bar.pack(side="bottom", fill="x")
+        ttk.Button(bar, text="关闭", command=window.destroy).pack(side="right")
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(report)
+            button.configure(text="已复制")
+        button = ttk.Button(bar, text="复制检查结果", command=copy)
+        button.pack(side="right", padx=6)
+        view = tk.Text(window, wrap="word", padx=14, pady=12, spacing3=5)
+        scroll = ttk.Scrollbar(window, command=view.yview)
+        scroll.pack(side="right", fill="y")
+        view.configure(yscrollcommand=scroll.set)
+        view.pack(fill="both", expand=True)
+        view.insert("end", report)
+        view.configure(state="disabled")
+        window.bind("<Escape>", lambda event: window.destroy())
+
+    def copy_part(self):
+        if not self.table.selection():
+            return
+        row = self.table.selection()[0]
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.detail.get() + "\n" + "  ·  ".join(
+            self.table.heading(k, "text") + " " + self.table.set(row, k) for k in self.table["columns"]))
+        self.append("已复制所选分区的信息。\n")
+
+    def context_menu(self, event, row=None):
+        row = row if row is not None else self.table.identify_row(event.y)
+        if not row:
+            return
+        self.select_row(int(row))
+        self.choose_part()
+        if hasattr(self, "popup"):
+            self.popup.destroy()
+        self.popup = menu = tk.Menu(self.root, tearoff=False)
+        menu.add_command(label="复制分区信息", accelerator="Ctrl+C", command=self.copy_part)
+        menu.add_command(label="检查分区布局", accelerator="F12", command=self.check_layout)
+        menu.add_command(label="备份所选分区…", command=lambda: self.action("backup-sectors"))
+        menu.add_separator()
+        for label, command in (("浏览分区文件", "open"), ("分析空间占用", "usage"),
+                               ("浏览未挂载的 ext 分区", "browse"), ("检查文件系统（只读）", "check"),
+                               ("恢复文件…", "recover")):
+            enabled = command not in ("open", "usage") or bool(self.part.get("mountpoint"))
+            menu.add_command(label=label, state="normal" if enabled else "disabled",
+                             command=lambda c=command: self.action(c))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     def extent(self, row):
         # Linux sysfs reports partition offsets in 512-byte units on every device.
@@ -141,9 +262,13 @@ class Window:
         if self.disk:
             disk = self.disk
             lines = [f"{disk['path']} · {disk.get('model') or ''} · {size_text(disk['size'])}",
-                     f"逻辑扇区 {disk.get('log-sec')} B · 物理扇区 {disk.get('phy-sec')} B"]
+                     f"{(disk.get('pttype') or '未知').upper()} · 逻辑扇区 {disk.get('log-sec')} B · 物理扇区 {disk.get('phy-sec')} B"]
             if self.part:
                 lines += [f"{self.part['path']} · UUID {self.part.get('uuid') or '—'} · PARTUUID {self.part.get('partuuid') or '—'}"]
+                if self.alignment(self.part) != "未知":
+                    offset = int(self.part["start"]) * 512
+                    lines.append(f"起始偏移 {offset:,} 字节 · 4K {self.alignment(self.part)}" +
+                                 (f" · 超出上一边界 {offset % 4096} 字节" if offset % 4096 else ""))
             self.detail.set("\n".join(lines))
         else:
             self.detail.set("请选择磁盘")
@@ -169,11 +294,17 @@ class Window:
             self.map.create_rectangle(left, 4, right, 44, fill=colors[index % len(colors)],
                                       outline="#f2ab38" if self.part is row else "white", width=2, tags=tag)
             if right-left > 86:
-                self.map.create_text((left+right)/2, 24, text=Path(row["path"]).name, fill="white", tags=tag)
-            self.map.tag_bind(tag, "<Button-1>", lambda event, i=index: self.table.selection_set(str(i)))
+                self.map.create_text((left+right)/2, 24, text=Path(row["path"]).name + ("  ·  " + size_text(row["size"]) if right-left > 210 else ""), fill="white", tags=tag)
+            self.map.tag_bind(tag, "<Button-1>", lambda event, i=index: self.select_row(i))
+            self.map.tag_bind(tag, "<Button-3>", lambda event, i=index: self.context_menu(event, str(i)))
+
+    def select_row(self, index):
+        self.table.selection_set(str(index))
+        self.table.see(str(index))
+        self.table.focus(str(index))
 
     def open_volume(self):
-        mount = self.part.get("mountpoint") or self.disk.get("mountpoint")
+        mount = (self.part or self.disk).get("mountpoint")
         if not mount or not Path(mount).is_dir():
             messagebox.showinfo("打开分区", "请选择已挂载的分区。")
         else:
@@ -214,7 +345,7 @@ class Window:
         extra = tk.StringVar()
         footer = ttk.Frame(window, padding=10)
         footer.grid(row=2, column=0, sticky="ew")
-        ttk.Label(footer, text="附加 LBA（可留空）").pack(anchor="w")
+        ttk.Label(footer, text="额外扇区（可选），例如 0,34-40").pack(anchor="w")
         ttk.Entry(footer, textvariable=extra).pack(fill="x")
         notice = tk.StringVar()
         ttk.Label(footer, textvariable=notice, wraplength=620).pack(fill="x", pady=(6, 6))
@@ -233,7 +364,7 @@ class Window:
                 notice.set(str(error))
                 return None
             count = sum(stop-first for first, stop in spans)
-            notice.set(f"{len(spans)} 个范围 · {count:,} 个扇区 · {count*sector:,} 字节")
+            notice.set(f"已选 {len(entries.curselection())} 个分区 · 合并后 {len(spans)} 个范围 · {count:,} 个扇区 · {size_text(count*sector)}")
             return ",".join(f"{first}-{stop-1}" for first, stop in spans)
 
         def use():
@@ -253,6 +384,11 @@ class Window:
         return result[0] if result else None
 
     def action(self, command):
+        if command == "usage":
+            mount = (self.part or self.disk).get("mountpoint")
+            if not mount or not os.path.isabs(mount) or not Path(mount).is_dir():
+                return messagebox.showinfo("分析空间占用", "请先挂载分区，再刷新磁盘并选择该分区。")
+            return show_usage(self.root, mount)
         if command == "open":
             return self.open_volume()
         disk = self.disk.get("path")
@@ -376,7 +512,7 @@ class Window:
             except queue.Empty:
                 break
             if isinstance(item, int):
-                self.append(f"\n操作结束 · 退出码 {item}\n")
+                self.append("\n操作完成。\n" if item == 0 else f"\n操作未完成（退出码 {item}），请查看上方提示。\n")
                 self.process = None
                 self.stop.configure(state="disabled")
             else:

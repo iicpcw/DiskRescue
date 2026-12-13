@@ -1,18 +1,23 @@
 # DiskRescue
 
-[Windows x64 预览版](https://github.com/iicpcw/DiskRescue/releases/tag/v0.4.0-preview) · [Linux .deb 预览版](https://github.com/iicpcw/DiskRescue/releases/tag/v0.5.0-preview)
+按 **F5** 刷新磁盘，按 **F12** 只读检查当前磁盘的分区范围、重叠、扇区对齐及可获取的分区标识。结果来自系统枚举，不验证原始 GPT 校验和。MBR 扩展分区包含逻辑分区时可能出现正常重叠。选中分区后按 **Ctrl+C** 可复制详情。
 
-Linux 版包含图形界面和 `diskrescue` 命令。Debian 系发行版可用 `sudo apt install ./diskrescue_0.5.0~preview1_all.deb` 安装。 [Linux 使用说明](linux/README.md)
+[Windows x64 下载](downloads/DiskRescue-0.5.2-preview-win-x64.zip?raw=true) · [Linux DEB 下载](downloads/diskrescue_0.5.2~preview1_all.deb?raw=true) · [SHA-256](downloads/SHA256SUMS-0.5.2.txt)
+
+Linux 版包含图形界面和 `diskrescue` 命令。Debian 系发行版可用 `sudo apt install ./diskrescue_0.5.2~preview1_all.deb` 安装。 [Linux 使用说明](linux/README.md)
 
 DiskRescue 提供 Windows x64 图形版和命令行版。双击 `DiskRescue-GUI.exe` 使用图形界面，或在管理员命令提示符中运行 `DiskRescue.exe`。WinPE 中的命令行版需要 WinPE-NetFX 及其依赖。图形版的磁盘概览和分区操作还需要 Windows PowerShell 和 Storage WMI。基础版 WinPE 可能缺少这些组件。 [微软 WinPE 可选组件](https://learn.microsoft.com/zh-cn/windows-hardware/manufacture/desktop/winpe-add-packages--optional-components-reference?view=windows-11)
 
 ## 图形界面
 
+- “4K 对齐”按分区起始字节偏移是否为 4096 的整数倍判定。选中分区可查看偏移。此项只读，不移动分区。
+- 在带盘符的联机分区上右键选择“分析空间占用”，双击文件夹进入，勾选“大文件前 100”查看当前目录下所有层级的大文件。扫描只统计文件逻辑大小，跳过重解析点与无法读取的项目。硬链接按路径重复计数。
+
 - 在分区表格或分区图上右键可检查文件系统、复制区域信息和预览备份范围。双击带盘符的联机卷可在资源管理器中打开。只读检查使用系统 CHKDSK，可中途停止。
 - “卷标和盘符”可修改联机、可写的 NTFS 或 ReFS 数据卷。系统盘和受保护分区禁用此操作。修改前会显示新旧值，并重新核对卷身份。
 - “磁盘工具”可将当前磁盘布局、容量和 LBA 导出为 HTML。对脱机物理盘，还支持只读搜索分区、查看扇区和顺序读取测试。读取测试遇到读错时按逻辑扇区复查，失败记录含 LBA 及 Windows I/O 错误。
 - “分区表”支持备份和恢复脱机磁盘的 GPT 主表、备份表和保护性 MBR。请保留 IMG 与同名 IMG.XML。恢复时目标盘的实际字节容量与逻辑扇区大小须完全一致，且分区位置须与盘上数据对应。该镜像仅保存 GPT 元数据。空盘初始化或转换仍支持 GPT 和 MBR。 [UEFI GPT 规范](https://uefi.org/specs/UEFI/2.10/05_GUID_Partition_Table_Format.html)
-- 在“校验 / 查看镜像”中可搜索带清单的整盘 IMG。镜像和脱机磁盘均可快速或逐扇区搜索 NTFS、FAT32、ext2/3/4、XFS 和单设备 Btrfs。双击候选查看起始扇区。候选可能是现有分区或文件系统的备份结构，范围仅供核对。 [XFS 磁盘结构](https://www.kernel.org/pub/linux/utils/fs/xfs/docs/xfs_filesystem_structure.pdf) · [Btrfs 磁盘结构](https://btrfs.readthedocs.io/en/latest/dev/On-disk-format.html)
+- 在“镜像工具”中可搜索带清单的整盘 IMG。镜像和脱机磁盘均可快速或逐扇区搜索 NTFS、FAT32、ext2/3/4、XFS 和单设备 Btrfs。双击候选查看起始扇区。候选可能是现有分区或文件系统的备份结构，范围仅供核对。 [XFS 磁盘结构](https://www.kernel.org/pub/linux/utils/fs/xfs/docs/xfs_filesystem_structure.pdf) · [Btrfs 磁盘结构](https://btrfs.readthedocs.io/en/latest/dev/On-disk-format.html)
 
 - 左侧选择物理磁盘，右侧核对序列号、接口、容量、联机状态、分区条和未分配空间。点击分区条或表格即可查看起止 LBA、GUID 和可获取的卷容量信息。
 - 指定扇区备份与克隆可在分区图或列表中同时勾选多个分区，也可追加手工 LBA。确认前可查看每个区域的覆盖情况和镜像大小。备份后可在“镜像检查”中查看覆盖摘要，分区外区域需单独选择。

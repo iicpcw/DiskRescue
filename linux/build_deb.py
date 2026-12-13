@@ -9,7 +9,7 @@ from pathlib import Path
 import tarfile
 
 
-VERSION = "0.5.0~preview1"
+VERSION = "0.5.2~preview1"
 HERE = Path(__file__).resolve().parent
 CONTROL = f"""Package: diskrescue
 Version: {VERSION}
@@ -66,6 +66,7 @@ from diskrescue_linux import main
 raise SystemExit(main())
 """, 0o644),
         "usr/lib/diskrescue/diskrescue_linux.py": (source(HERE / "diskrescue_linux.py"), 0o644),
+        "usr/lib/diskrescue/space_usage.py": (source(HERE / "space_usage.py"), 0o644),
         "usr/lib/diskrescue/diskrescue_gui.py": (source(HERE / "diskrescue_gui.py"), 0o644),
         "usr/lib/diskrescue/diskrescue_used.py": (source(HERE.parent / "DiskRescue-Used.py"), 0o644),
         "usr/lib/diskrescue/diskrescue_match.py": (source(HERE.parent / "DiskRescue-Match.py"), 0o644),

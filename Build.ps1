@@ -9,7 +9,7 @@ $source = Join-Path $PSScriptRoot 'src'
 $core = @('Program.cs', 'Disk.cs', 'Imaging.cs', 'Matching.cs', 'GptTables.cs', 'SelfTest.cs') |
     ForEach-Object { Join-Path $source $_ }
 $desktop = @('Desktop.cs', 'DesktopStorage.cs', 'DesktopControls.cs', 'RecoveryScan.cs', 'PartitionSelection.cs',
-    'ImageSectors.cs', 'VolumeCheck.cs', 'VolumeTools.cs', 'PartitionSearch.cs', 'SurfaceCheck.cs') |
+    'ImageSectors.cs', 'VolumeCheck.cs', 'VolumeTools.cs', 'PartitionSearch.cs', 'SurfaceCheck.cs', 'SpaceUsage.cs', 'LayoutCheck.cs') |
     ForEach-Object { Join-Path $source $_ }
 $manifest = Join-Path $source 'Desktop.manifest'
 $references = '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll'
@@ -24,3 +24,5 @@ if ($LASTEXITCODE -ne 0) { throw 'The self-test failed.' }
 foreach ($name in 'DiskRescue-Used.py', 'DiskRescue-Match.py', 'README.md') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $output
 }
+
+

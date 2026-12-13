@@ -24,9 +24,9 @@ import diskrescue_used as used
 import diskrescue_match as match
 
 Error = used.BackupError
-VERSION = "0.5.0"
+VERSION = "0.5.2"
 CHUNK = used.CHUNK_BYTES
-COLUMNS = "PATH,TYPE,SIZE,LOG-SEC,PHY-SEC,MODEL,SERIAL,FSTYPE,LABEL,PARTUUID,UUID,MOUNTPOINT,RO"
+COLUMNS = "PATH,TYPE,SIZE,LOG-SEC,PHY-SEC,MODEL,SERIAL,FSTYPE,LABEL,PTTYPE,PARTUUID,UUID,MOUNTPOINT,RO"
 
 
 def exact(handle, offset, size):

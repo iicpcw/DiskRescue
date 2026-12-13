@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -44,7 +44,7 @@ internal sealed class RescueWindow : Form
     private readonly Button stopRecovery = new Button();
     private readonly Button openResults = new Button();
     private readonly List<Control> commands = new List<Control>();
-    private readonly Button backupButton, restoreButton, cloneButton, createButton, resizeButton, tableButton, onlineButton, recoveryButton;
+    private readonly Button toolsButton, analyzeButton, browseButton, backupButton, restoreButton, cloneButton, createButton, resizeButton, tableButton, onlineButton, recoveryButton;
     private readonly bool preview;
     private DesktopDisk[] inventory = new DesktopDisk[0];
     private bool busy;
@@ -97,7 +97,7 @@ internal sealed class RescueWindow : Form
         disks.DrawItem += DrawDisk;
         disks.SelectedIndexChanged += delegate { ShowDisk(); };
         sidebar.Controls.Add(disks, 0, 2);
-        sidebar.Controls.Add(Button("刷新磁盘", RefreshDisks), 0, 3);
+        sidebar.Controls.Add(Button("刷新磁盘  F5", RefreshDisks), 0, 3);
         layout.Controls.Add(sidebar, 0, 0);
 
         var workspace = new TableLayoutPanel
@@ -134,7 +134,7 @@ internal sealed class RescueWindow : Form
         foreach (var column in new Dictionary<string, int>
         {
             { "分区", 85 }, { "卷标", 105 }, { "文件系统 / 类型", 117 }, { "容量", 95 },
-            { "已用", 90 }, { "可用", 90 }, { "起始 LBA", 122 }, { "结束 LBA", 122 }
+            { "已用", 90 }, { "可用", 90 }, { "起始 LBA", 122 }, { "结束 LBA", 122 }, { "4K 对齐", 78 }
         }) partitions.Columns.Add(column.Key, column.Value);
         for (int i = 3; i < partitions.Columns.Count; i++)
             partitions.Columns[i].TextAlign = HorizontalAlignment.Right;
@@ -142,9 +142,9 @@ internal sealed class RescueWindow : Form
         {
             int width = partitions.ClientSize.Width - 4;
             if (width < 400) return;
-            bool compact = width < 790;
-            int[] sizes = compact ? new[] { 82, 85, 98, 89, 0, 0, 110, 110 } :
-                new[] { 86, 93, 112, 90, 84, 84, 116, 116 };
+            bool compact = width < 815;
+            int[] sizes = compact ? new[] { 82, 85, 98, 89, 0, 0, 110, 110, 78 } :
+                new[] { 82, 75, 104, 85, 82, 82, 114, 114, 76 };
             sizes[1] += Math.Max(0, width - sizes.Sum());
             for (int i = 0; i < sizes.Length; i++)
                 if (partitions.Columns[i].Width != sizes[i]) partitions.Columns[i].Width = sizes[i];
@@ -175,9 +175,12 @@ internal sealed class RescueWindow : Form
         onlineButton = Button("联机 / 脱机", ChangeOnline);
         recoveryButton = Button("文件恢复", Recover);
         SetupPartitionMenu();
-        workspace.Controls.Add(ButtonRow(backupButton, restoreButton, cloneButton, Button("校验 / 查看镜像", ImageTools),
-            Button("磁盘工具", DiskTools)), 0, 5);
-        workspace.Controls.Add(ButtonRow(createButton, resizeButton, tableButton, onlineButton, recoveryButton), 0, 6);
+        toolsButton = Button("磁盘工具 ▾", DiskTools);
+        analyzeButton = Button("空间分析", AnalyzeSpace);
+        browseButton = Button("浏览文件", OpenVolume);
+        workspace.Controls.Add(ButtonRow(backupButton, restoreButton, cloneButton, Button("镜像工具", ImageTools),
+            toolsButton, analyzeButton), 0, 5);
+        workspace.Controls.Add(ButtonRow(createButton, resizeButton, tableButton, onlineButton, recoveryButton, browseButton), 0, 6);
         workspace.Controls.Add(new Label
         {
             Text = "操作记录", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft
@@ -224,6 +227,18 @@ internal sealed class RescueWindow : Form
         layout.Controls.Add(bottom, 0, 1);
         layout.SetColumnSpan(bottom, 2);
 
+        KeyPreview = true;
+        KeyDown += delegate(object sender, KeyEventArgs args)
+        {
+            if (preview || busy || args.Modifiers != Keys.None) return;
+            if (args.KeyCode != Keys.F5 && args.KeyCode != Keys.F12) return;
+            args.SuppressKeyPress = true;
+            try {
+                if (args.KeyCode == Keys.F5) RefreshDisks();
+                else LayoutCheck.ShowFor(this, ActiveDisk());
+            }
+            catch (Exception ex) { ShowError(ex); }
+        };
         if (preview) SetInventory(PreviewDisks(), 0);
         else
         {
@@ -241,7 +256,8 @@ internal sealed class RescueWindow : Form
     private void SetupPartitionMenu()
     {
         var menu = new ContextMenuStrip();
-        var open = AddCommand(menu, "打开卷", OpenVolume);
+        var open = AddCommand(menu, "浏览分区文件", OpenVolume);
+        var usage = AddCommand(menu, "分析空间占用…", AnalyzeSpace);
         var copy = AddCommand(menu, "复制分区信息", delegate
         {
             var row = partitions.SelectedItems[0];
@@ -249,6 +265,8 @@ internal sealed class RescueWindow : Form
             Clipboard.SetText(Describe(ActiveDisk()) + Environment.NewLine +
                 String.Join("  ·  ", columns) + Environment.NewLine + properties.Text);
         });
+        ((ToolStripMenuItem)copy).ShortcutKeys = Keys.Control | Keys.C;
+        AddCommand(menu, "检查分区布局    F12", () => LayoutCheck.ShowFor(this, ActiveDisk()));
         AddCommand(menu, "导出磁盘报告…", () => DiskReport.Export(this, ActiveDisk()));
         menu.Items.Add(new ToolStripSeparator());
         var backup = AddCommand(menu, "备份所选分区…", () => BackupRanges(ActiveDisk(), ActiveRegion().Partition));
@@ -268,7 +286,8 @@ internal sealed class RescueWindow : Form
             DesktopDisk disk = ActiveDisk();
             DesktopPartition part = ActiveRegion().Partition;
             bool mounted = !disk.Offline && part != null && HasDriveLetter(part);
-            open.Enabled = check.Enabled = mounted;
+            usage.Visible = part != null;
+            usage.Enabled = open.Enabled = check.Enabled = mounted;
             copy.Text = part == null ? "复制区域信息" : "复制分区信息";
             backup.Visible = recover.Visible = resize.Visible = edit.Visible = check.Visible = open.Visible = part != null;
             backup.Text = disk.Offline && !disk.Protected ? "备份所选分区…" : "预览备份范围…";
@@ -310,6 +329,14 @@ internal sealed class RescueWindow : Form
             Char.ToUpperInvariant(part.Letter[0]) >= 'A' && Char.ToUpperInvariant(part.Letter[0]) <= 'Z';
     }
 
+    private void AnalyzeSpace()
+    {
+        var part = ActiveRegion().Partition;
+        if (part == null || !HasDriveLetter(part) || ActiveDisk().Offline)
+            throw new InvalidOperationException("请先选择带盘符的联机分区。");
+        using (var form = new SpaceUsage(part.Letter + @":\")) form.ShowDialog(this);
+    }
+
     private void OpenVolume()
     {
         var part = ActiveRegion().Partition;
@@ -342,6 +369,15 @@ internal sealed class RescueWindow : Form
     {
         var row = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
         row.Controls.AddRange(items);
+        row.ClientSizeChanged += delegate {
+            int width = Math.Max(80, row.ClientSize.Width / items.Length - 7);
+            foreach (Button item in items)
+            {
+                item.AutoSize = false;
+                item.MinimumSize = new Size(0, item.MinimumSize.Height);
+                item.Width = width;
+            }
+        };
         return row;
     }
 
@@ -424,6 +460,9 @@ internal sealed class RescueWindow : Form
             bool valid = PartitionSelection.TryRange(disk, region, out range);
             row.SubItems.Add(valid ? range.First.ToString("N0") : "未知");
             row.SubItems.Add(valid ? range.Last.ToString("N0") : "未知");
+            var alignment = row.SubItems.Add(partition == null ? "—" : !valid ? "未知" :
+                partition.Offset % 4096 == 0 ? "已对齐" : "未对齐");
+            if (alignment.Text == "未对齐") { row.UseItemStyleForSubItems = false; alignment.ForeColor = Color.DarkOrange; }
             row.Tag = region;
             partitions.Items.Add(row);
         }
@@ -441,19 +480,30 @@ internal sealed class RescueWindow : Form
             "总容量 " + disk.Size.ToString("N0") + " 字节  ·  总扇区 " +
                 (disk.Sector > 0 ? (disk.Size / disk.Sector).ToString("N0") : "未知") +
                 "  ·  物理扇区 " + (disk.PhysicalSector > 0 ? disk.PhysicalSector + " B" : "未知") +
-                "  ·  接口 " + (disk.Bus ?? "未知") + "  ·  健康状态 " + (disk.Health ?? "未知")
+                "  ·  接口 " + (disk.Bus ?? "未知") + "  ·  健康状态 " + (disk.Health == "Healthy" ? "正常" :
+                    disk.Health == "Warning" ? "警告" : disk.Health == "Unhealthy" ? "异常" :
+                    String.IsNullOrEmpty(disk.Health) || disk.Health == "Unknown" ? "未知" : disk.Health)
         };
         MapRegion region = partitions.SelectedItems.Count == 0 ? null : (MapRegion)partitions.SelectedItems[0].Tag;
         DesktopPartition part = region == null ? null : region.Partition;
         if (part != null)
         {
             lines.Add("分区 " + part.Number + "  ·  起始偏移 " + part.Offset.ToString("N0") + " 字节  ·  长度 " + part.Size.ToString("N0") + " 字节");
+            if (part.Offset >= 0) lines.Add("4K 对齐检查  ·  " + (part.Offset % 4096 == 0 ?
+                "起始位置已对齐" : "起始位置超出上一个 4 KiB 边界 " + (part.Offset % 4096) + " 字节"));
             if (part.VolumeSize.HasValue && part.Available.HasValue)
                 lines.Add("已用 " + Capacity(part.VolumeSize.Value - part.Available.Value) + "  ·  可用 " + Capacity(part.Available.Value)
                     + "  ·  簇大小 " + (part.Cluster.GetValueOrDefault() > 0 ? part.Cluster.Value + " B" : "未知"));
             if (!String.IsNullOrEmpty(part.Guid)) lines.Add("分区 GUID  " + part.Guid);
             if (!String.IsNullOrEmpty(part.TypeGuid)) lines.Add("类型 GUID  " + part.TypeGuid);
             if (!String.IsNullOrEmpty(part.VolumePath)) lines.Add("卷路径  " + part.VolumePath);
+        }
+        if (region == null && disk.LayoutKnown && disk.Partitions != null)
+        {
+            int count = disk.Partitions.Length;
+            int aligned = disk.Partitions.Count(p => p.Offset >= 0 && p.Offset % 4096 == 0);
+            lines.Add("共 " + count + " 个分区  ·  " + aligned + " 个起始位置已按 4 KiB 对齐");
+            lines.Add("单击分区查看详情，右键选择操作。双击带盘符的联机分区可浏览文件。");
         }
         properties.Lines = lines.ToArray();
     }
@@ -466,6 +516,8 @@ internal sealed class RescueWindow : Form
         DesktopPartition part = area == null ? null : area.Partition;
         bool canChange = disk != null && !disk.ReadOnly && !disk.Protected;
         bool online = disk != null && !disk.Offline;
+        toolsButton.Enabled = disk != null;
+        analyzeButton.Enabled = browseButton.Enabled = online && part != null && HasDriveLetter(part);
         backupButton.Enabled = disk != null;
         restoreButton.Enabled = canChange;
         cloneButton.Enabled = disk != null && disk.Offline && !disk.Protected;
@@ -598,18 +650,31 @@ internal sealed class RescueWindow : Form
     private void DiskTools()
     {
         DesktopDisk source = ActiveDisk();
-        string[] actions = source.Offline && !source.Protected
-            ? new[] { "搜索分区候选", "磁盘读取测试", "只读查看扇区", "导出磁盘报告" }
-            : new[] { "导出磁盘报告" };
-        int selection;
-        using (var form = new ChoiceDialog("磁盘工具", Describe(source)))
-        {
-            var choice = form.Choice("操作", actions);
-            if (actions.Length == 1) form.Note("物理盘搜索、扇区查看和读取测试需要先将磁盘脱机。");
-            if (form.ShowDialog(this) != DialogResult.OK) return;
-            selection = choice.SelectedIndex;
-        }
-        if (selection == actions.Length - 1) { DiskReport.Export(this, source); return; }
+        var menu = new ContextMenuStrip();
+        Action<string, Action, bool> add = (label, action, enabled) => {
+            var item = menu.Items.Add(label);
+            item.Enabled = enabled;
+            item.Click += delegate {
+                if (busy || disks.SelectedItem != source) return;
+                try { action(); }
+                catch (Exception ex) { ShowError(ex); }
+            };
+        };
+        add("检查分区布局    F12", () => LayoutCheck.ShowFor(this, source), true);
+        add("导出磁盘报告…", () => DiskReport.Export(this, source), true);
+        add("分析所选分区的空间占用…", AnalyzeSpace, analyzeButton.Enabled);
+        menu.Items.Add(new ToolStripSeparator());
+        bool offline = source.Offline && !source.Protected;
+        if (!offline) add("以下操作需要非系统盘处于脱机状态", null, false);
+        add("搜索可能丢失的分区…", () => ReadDisk(source, 0), offline);
+        add("磁盘读取测试…", () => ReadDisk(source, 1), offline);
+        add("查看扇区（只读）…", () => ReadDisk(source, 2), offline);
+        menu.Closed += delegate { BeginInvoke(new Action(menu.Dispose)); };
+        menu.Show(toolsButton, new Point(0, toolsButton.Height));
+    }
+
+    private void ReadDisk(DesktopDisk source, int selection)
+    {
         RequireOffline(source);
         using (var disk = new PhysicalDisk(source.Number, false, false))
         {

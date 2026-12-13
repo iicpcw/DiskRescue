@@ -1,9 +1,11 @@
 # DiskRescue Linux 预览版
 
+按 **F5** 刷新磁盘，按 **F12** 只读检查当前磁盘的分区范围、重叠、扇区对齐及可获取的分区标识。结果来自系统枚举，不验证原始 GPT 校验和。MBR 扩展分区包含逻辑分区时可能出现正常重叠。选中分区后按 **Ctrl+C** 可复制详情。
+
 在 Debian 或 Ubuntu 图形环境中安装下载的包。
 
 ```sh
-sudo apt install ./diskrescue_0.5.0~preview1_all.deb
+sudo apt install ./diskrescue_0.5.2~preview1_all.deb
 diskrescue gui
 diskrescue --help
 ```
@@ -15,3 +17,7 @@ diskrescue --help
 整盘和 GPT 还原需要未挂载目标盘，实际容量和逻辑扇区大小须与镜像一致。物理设备操作请在救援环境中执行。镜像及同名 IMG.XML 应一起保存。还原并匹配采用 `match-profile`、`prepare-match`、`restore-matched` 三步，适用于带 FAT32 EFI 和直接 ext 文件系统的受支持 GPT 布局。
 
 只读检查依赖相应文件系统工具。NTFS 使用 `ntfsfix -n`，检查范围有限。分区管理和文件恢复功能依赖软件包建议安装的 GParted 与 TestDisk。可通过 `diskrescue --help` 查看终端子命令。
+
+## 分区检查与空间分析
+
+分区列表显示起始位置是否按 4 KiB 对齐，选择分区可查看具体偏移。右键已挂载分区，选择“分析空间占用”。双击文件夹进入，或切换到“大文件”查看当前目录及子目录中最大的 100 个文件。统计逻辑大小，跳过其他挂载点与符号链接，硬链接只统计首次遇到的路径。无法读取的项目单独计数。扫描不会修改文件。
